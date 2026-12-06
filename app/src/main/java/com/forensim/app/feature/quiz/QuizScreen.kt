@@ -1,5 +1,12 @@
 package com.forensim.app.feature.quiz
 
+import androidx.compose.material.icons.outlined.Schedule
+import com.forensim.app.core.model.QuizWindow
+import com.forensim.app.core.model.closesAt
+import com.forensim.app.core.model.formatQuizTime
+import com.forensim.app.core.model.opensAt
+import com.forensim.app.core.model.parseTimestamp
+import com.forensim.app.core.model.window
 import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.outlined.AssignmentTurnedIn
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -90,14 +97,23 @@ sealed interface QuizStage {
     data object Loading : QuizStage
     data class Failed(val message: String) : QuizStage
     data class Practice(val quiz: Quiz, val questions: List<Question>) : QuizStage
-    data class Intro(val quiz: Quiz, val used: Int, val open: QuizAttempt?, val history: List<QuizAttempt>) : QuizStage
+    /** A practice quiz outside the professor's open/close window. */
+    data class NotOpen(val quiz: Quiz) : QuizStage
+    /** Graded quiz landing page. One attempt per student: [open] can be resumed, [taken] is final. */
+    data class Intro(val quiz: Quiz, val open: QuizAttempt?, val taken: QuizAttempt?) : QuizStage
     data class Attempt(val quiz: Quiz, val attempt: QuizAttempt, val questions: List<Question>) : QuizStage
     data class Result(val quiz: Quiz, val result: SubmitResult, val review: List<ReviewItem>?, val questions: List<Question>) : QuizStage
 }
 
 class QuizViewModel(private val c: AppContainer, private val quizId: String) : ViewModel() {
     var stage by mutableStateOf<QuizStage>(QuizStage.Loading); private set
+    /** Chosen option per multiple-choice question. */
     val answers = mutableStateMapOf<String, String>()
+    /** Typed answer per fill-in-the-blank question. */
+    val textAnswers = mutableStateMapOf<String, String>()
+    /** Typed answers not yet saved to the server (saved after a short pause, and before submitting). */
+    private val unsavedText = mutableSetOf<String>()
+    private val textSaves = mutableMapOf<String, kotlinx.coroutines.Job>()
     var index by mutableIntStateOf(0)
     var busy by mutableStateOf(false); private set
     var error by mutableStateOf<String?>(null)
@@ -113,10 +129,12 @@ class QuizViewModel(private val c: AppContainer, private val quizId: String) : V
             stage = try {
                 val quiz = c.learning.quiz(quizId)
                 if (!quiz.isGraded) {
-                    QuizStage.Practice(quiz, c.learning.questions(quizId))
+                    if (quiz.window() != QuizWindow.OPEN) QuizStage.NotOpen(quiz)
+                    else QuizStage.Practice(quiz, c.learning.questions(quizId))
                 } else {
                     val mine = c.learning.myAttempts().filter { it.quizId == quizId }
-                    QuizStage.Intro(quiz, mine.size, mine.firstOrNull { it.status == "in_progress" }, mine.filter { it.status == "submitted" })
+                    QuizStage.Intro(quiz, mine.firstOrNull { it.status == "in_progress" },
+                        mine.filter { it.status == "submitted" }.maxByOrNull { it.submittedAt ?: "" })
                 }
             } catch (e: ApiException) {
                 QuizStage.Failed(e.message)
@@ -125,11 +143,14 @@ class QuizViewModel(private val c: AppContainer, private val quizId: String) : V
     }
 
     fun checkPractice(q: Question) {
-        val choice = answers[q.id] ?: return
         busy = true
         viewModelScope.launch {
             try {
-                feedback[q.id] = c.learning.checkPracticeAnswer(q.id, choice)
+                feedback[q.id] = if (q.isFillBlank) {
+                    c.learning.checkPracticeTextAnswer(q.id, textAnswers[q.id]?.trim().orEmpty().ifEmpty { return@launch })
+                } else {
+                    c.learning.checkPracticeAnswer(q.id, answers[q.id] ?: return@launch)
+                }
             } catch (e: ApiException) {
                 error = e.message
             } finally {
@@ -144,8 +165,11 @@ class QuizViewModel(private val c: AppContainer, private val quizId: String) : V
             try {
                 val attempt = c.learning.createAttempt(quiz.id)
                 val questions = c.learning.questions(quiz.id)
-                answers.clear()
-                c.learning.responses(attempt.id).forEach { answers[it.questionId] = it.optionId }
+                answers.clear(); textAnswers.clear(); unsavedText.clear()
+                c.learning.responses(attempt.id).forEach { r ->
+                    r.optionId?.let { answers[r.questionId] = it }
+                    r.textAnswer?.let { textAnswers[r.questionId] = it }
+                }
                 index = 0
                 stage = QuizStage.Attempt(quiz, attempt, questions)
             } catch (e: ApiException) {
@@ -169,12 +193,67 @@ class QuizViewModel(private val c: AppContainer, private val quizId: String) : V
         }
     }
 
+    /** Typing in a blank: kept on screen at once, saved to the server after a short pause. */
+    fun typeAnswer(attemptId: String, questionId: String, text: String) {
+        textAnswers[questionId] = text
+        unsavedText += questionId
+        textSaves.remove(questionId)?.cancel()
+        textSaves[questionId] = viewModelScope.launch {
+            delay(700)
+            saveText(attemptId, questionId)
+        }
+    }
+
+    private suspend fun saveText(attemptId: String, questionId: String) {
+        try {
+            c.learning.saveTextResponse(attemptId, questionId, textAnswers[questionId].orEmpty())
+            unsavedText -= questionId
+        } catch (e: ApiException) {
+            error = "Answer not saved: ${e.message}"
+        }
+    }
+
+    /** Saves any typed answers still waiting for their pause. */
+    private suspend fun flushText(attemptId: String) {
+        textSaves.values.forEach { it.cancel() }; textSaves.clear()
+        unsavedText.toList().forEach { saveText(attemptId, it) }
+    }
+
+    /** Leaving mid-attempt: save what was typed even though this screen is going away. */
+    fun saveBeforeLeaving() {
+        val s = stage as? QuizStage.Attempt ?: return
+        if (unsavedText.isEmpty()) return
+        c.appScope.launch { flushText(s.attempt.id) }
+    }
+
+    /** Number of questions with an answer (chosen or typed). */
+    fun answeredCount(questions: List<Question>) = questions.count { q ->
+        if (q.isFillBlank) !textAnswers[q.id].isNullOrBlank() else answers[q.id] != null
+    }
+
+    /** Shows the final result of the one attempt already submitted. */
+    fun openResult(quiz: Quiz, attempt: QuizAttempt) {
+        if (busy) return
+        busy = true
+        viewModelScope.launch {
+            try {
+                val result = SubmitResult(attempt.id, attempt.status, attempt.score, attempt.maxScore, attempt.late, reviewAvailable = true)
+                val review = runCatching { c.learning.review(attempt.id) }.getOrNull()
+                val questions = if (review != null) runCatching { c.learning.questions(quiz.id) }.getOrDefault(emptyList()) else emptyList()
+                stage = QuizStage.Result(quiz, result.copy(reviewAvailable = review != null), review, questions)
+            } finally {
+                busy = false
+            }
+        }
+    }
+
     fun submit() {
         val s = stage as? QuizStage.Attempt ?: return
         if (busy) return
         busy = true
         viewModelScope.launch {
             try {
+                flushText(s.attempt.id)
                 val result = c.learning.submitAttempt(s.attempt.id)
                 val review = if (result.reviewAvailable) runCatching { c.learning.review(s.attempt.id) }.getOrNull() else null
                 stage = QuizStage.Result(s.quiz, result, review, s.questions)
@@ -195,6 +274,7 @@ fun QuizScreen(quizId: String, onBack: () -> Unit) {
     BackHandler(inAttempt) { confirmExit = true }
     val title = when (val s = vm.stage) {
         is QuizStage.Practice -> s.quiz.title
+        is QuizStage.NotOpen -> s.quiz.title
         is QuizStage.Intro -> s.quiz.title
         is QuizStage.Attempt -> s.quiz.title
         is QuizStage.Result -> s.quiz.title
@@ -210,6 +290,7 @@ fun QuizScreen(quizId: String, onBack: () -> Unit) {
                 QuizStage.Loading -> LoadingState()
                 is QuizStage.Failed -> ErrorState(s.message, vm::load)
                 is QuizStage.Practice -> PracticeContent(vm, s, onBack)
+                is QuizStage.NotOpen -> NotOpenContent(s.quiz, onBack, onReload = vm::load)
                 is QuizStage.Intro -> IntroContent(vm, s)
                 is QuizStage.Attempt -> AttemptContent(vm, s)
                 is QuizStage.Result -> ResultContent(s, onBack)
@@ -219,9 +300,9 @@ fun QuizScreen(quizId: String, onBack: () -> Unit) {
     if (confirmExit) {
         AlertDialog(
             onDismissRequest = { confirmExit = false },
-            title = { Text("Leave this attempt?") },
-            text = { Text("Your answers are saved and the timer keeps running on the server. You can resume before time runs out.") },
-            confirmButton = { TextButton(onClick = { confirmExit = false; onBack() }) { Text("Leave") } },
+            title = { Text("Leave this quiz?") },
+            text = { Text("Your answers are saved and the timer keeps running. You can come back and finish before time runs out, but you can only submit this quiz once.") },
+            confirmButton = { TextButton(onClick = { confirmExit = false; vm.saveBeforeLeaving(); onBack() }) { Text("Leave") } },
             dismissButton = { TextButton(onClick = { confirmExit = false }) { Text("Stay") } },
         )
     }
@@ -291,7 +372,7 @@ private fun PracticeContent(vm: QuizViewModel, s: QuizStage.Practice, onDone: ()
     var showSummary by rememberSaveable(s.quiz.id) { mutableStateOf(false) }
     if (finished && showSummary) {
         PracticeSummary(s, vm.feedback.values.count { it.correct },
-            onRetry = { vm.feedback.clear(); vm.answers.clear(); vm.index = 0; showSummary = false }, onDone = onDone)
+            onRetry = { vm.feedback.clear(); vm.answers.clear(); vm.textAnswers.clear(); vm.index = 0; showSummary = false }, onDone = onDone)
         return
     }
     val scroll = rememberScrollState()
@@ -299,21 +380,28 @@ private fun PracticeContent(vm: QuizViewModel, s: QuizStage.Practice, onDone: ()
     Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(Spacing.md)) {
         ReadableColumn {
             // Fills up to this question once it is answered, so choosing an answer slides the bar right.
-            ProgressRow("Practice quiz", (i + if (vm.answers[q.id] != null) 1f else 0f) / s.questions.size, "${i + 1} of ${s.questions.size}")
+            val hasAnswer = if (q.isFillBlank) !vm.textAnswers[q.id].isNullOrBlank() else vm.answers[q.id] != null
+            ProgressRow("Practice quiz", (i + if (hasAnswer) 1f else 0f) / s.questions.size, "${i + 1} of ${s.questions.size}")
             Spacer(Modifier.height(Spacing.md))
-            PageIntro(q.prompt)
-            OptionList(q, vm.answers[q.id], enabled = fb == null, correctId = fb?.correctOptionId) { vm.answers[q.id] = it }
+            PageIntro(q.prompt, category = if (q.isFillBlank) "Fill in the blank" else null)
+            if (q.isFillBlank) {
+                FillBlankInput(vm.textAnswers[q.id].orEmpty(), enabled = fb == null, result = fb?.correct,
+                    onChange = { vm.textAnswers[q.id] = it }, onDone = { if (fb == null && hasAnswer) vm.checkPractice(q) })
+            } else {
+                OptionList(q, vm.answers[q.id], enabled = fb == null, correctId = fb?.correctOptionId) { vm.answers[q.id] = it }
+            }
             if (fb != null) {
                 Spacer(Modifier.height(Spacing.md))
                 Box(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
-                    Banner((if (fb.correct) "Correct. " else "Not quite. ") + fb.explanation, if (fb.correct) Tone.SUCCESS else Tone.ATTENTION)
+                    val answer = if (q.isFillBlank && !fb.correct && !fb.correctAnswer.isNullOrBlank()) "Correct answer: ${fb.correctAnswer}. " else ""
+                    Banner((if (fb.correct) "Correct. " else "Not quite. ") + answer + fb.explanation, if (fb.correct) Tone.SUCCESS else Tone.ATTENTION)
                 }
             }
             Spacer(Modifier.height(Spacing.lg))
             Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
                 OutlinedButton(onClick = { vm.index = i - 1 }, enabled = i > 0, modifier = Modifier.weight(1f).heightIn(min = Spacing.touchTarget)) { Text("Previous") }
                 if (fb == null) {
-                    PrimaryButton("Check answer", onClick = { vm.checkPractice(q) }, enabled = vm.answers[q.id] != null, loading = vm.busy, modifier = Modifier.weight(1f))
+                    PrimaryButton("Check answer", onClick = { vm.checkPractice(q) }, enabled = hasAnswer, loading = vm.busy, modifier = Modifier.weight(1f))
                 } else {
                     val hasNext = i < s.questions.lastIndex
                     PrimaryButton(
@@ -334,38 +422,106 @@ private fun PracticeContent(vm: QuizViewModel, s: QuizStage.Practice, onDone: ()
     }
 }
 
+/** Re-reads the clock every [periodMs] so open/close states flip on time while the page is open. */
+@Composable
+private fun rememberNow(periodMs: Long = 15_000): Instant {
+    var now by remember { mutableStateOf(Instant.now()) }
+    LaunchedEffect(Unit) { while (true) { delay(periodMs); now = Instant.now() } }
+    return now
+}
+
 @Composable
 private fun IntroContent(vm: QuizViewModel, s: QuizStage.Intro) {
-    val left = s.quiz.maxAttempts?.let { it - s.used }
+    val now = rememberNow()
+    val window = s.quiz.window(now)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(Spacing.md)) {
         ReadableColumn {
-            FeaturePanel(s.quiz.title, "Review the time limit and remaining attempts before you begin.",
+            FeaturePanel(s.quiz.title, "You can take this quiz once. Check the time limit and schedule before you begin.",
                 Icons.Outlined.AssignmentTurnedIn, category = "Graded quiz")
             Spacer(Modifier.height(Spacing.md))
-            DashboardStats("Time limit" to (s.quiz.timeLimitSeconds?.let { "${it / 60} min" } ?: "None"),
-                "Attempts left" to (left?.coerceAtLeast(0)?.toString() ?: "Unlimited"))
-            Spacer(Modifier.height(Spacing.md))
-            Banner("The AI tutor and hints are locked while the attempt is open. Answers save automatically and are graded on the server when you submit.",
-                Tone.ATTENTION, Icons.Outlined.Lock)
-            Spacer(Modifier.height(Spacing.lg))
-            when {
-                s.open != null -> PrimaryButton("Resume attempt ${s.open.attemptNumber}", onClick = { vm.startOrResume(s.quiz) }, loading = vm.busy, modifier = Modifier.fillMaxWidth())
-                left != null && left <= 0 -> Banner("You have used all attempts for this quiz.", Tone.NEUTRAL)
-                else -> PrimaryButton("Start attempt", onClick = { vm.startOrResume(s.quiz) }, loading = vm.busy, modifier = Modifier.fillMaxWidth())
+            DashboardStats(
+                "Time limit" to (s.quiz.timeLimitSeconds?.let { "${it / 60} min" } ?: "None"),
+                "Closes" to (s.quiz.closesAt?.let(::formatQuizTime) ?: "No deadline"),
+            )
+            s.quiz.opensAt?.takeIf { window == QuizWindow.NOT_YET_OPEN }?.let {
+                Spacer(Modifier.height(Spacing.sm))
+                Banner("Opens ${formatQuizTime(it)}. You can start it then.", Tone.NEUTRAL, Icons.Outlined.Schedule)
             }
-            if (s.history.isNotEmpty()) {
-                SectionHeader("Previous attempts")
-                s.history.forEach { a ->
-                    ForensimCard(Modifier.padding(bottom = Spacing.sm)) {
-                        Row {
-                            Text("Attempt ${a.attemptNumber}" + if (a.late) " (late)" else "", Modifier.weight(1f))
-                            Text(a.score?.outOf(a.maxScore) ?: "-", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(Spacing.md))
+            if (s.taken == null) {
+                Banner("The AI tutor and hints are locked while the quiz is open. Answers save automatically and are graded on the server when you submit. You can only submit once.",
+                    Tone.ATTENTION, Icons.Outlined.Lock)
+                Spacer(Modifier.height(Spacing.lg))
+            }
+            when {
+                s.taken != null -> {
+                    ForensimCard {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("You've taken this quiz", style = MaterialTheme.typography.titleMedium)
+                                Text(listOfNotNull(
+                                    parseTimestamp(s.taken.submittedAt)?.let { "Submitted ${formatQuizTime(it)}" },
+                                    if (s.taken.late) "late" else null,
+                                ).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Text(s.taken.score?.outOf(s.taken.maxScore) ?: "-", style = MaterialTheme.typography.titleLarge)
                         }
                     }
+                    Spacer(Modifier.height(Spacing.md))
+                    OutlinedButton(onClick = { vm.openResult(s.quiz, s.taken) }, enabled = !vm.busy,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = Spacing.touchTarget)) { Text("See result") }
                 }
+                s.open != null -> PrimaryButton("Continue quiz", onClick = { vm.startOrResume(s.quiz) }, loading = vm.busy, modifier = Modifier.fillMaxWidth())
+                window == QuizWindow.CLOSED -> Banner("This quiz closed ${formatQuizTime(s.quiz.closesAt!!)}.", Tone.NEUTRAL)
+                window == QuizWindow.NOT_YET_OPEN -> PrimaryButton("Not open yet", onClick = {}, enabled = false, modifier = Modifier.fillMaxWidth())
+                else -> PrimaryButton("Start quiz", onClick = { vm.startOrResume(s.quiz) }, loading = vm.busy, modifier = Modifier.fillMaxWidth())
             }
         }
     }
+}
+
+/** A practice quiz outside its window: when it opens, or that it has closed. */
+@Composable
+private fun NotOpenContent(quiz: Quiz, onBack: () -> Unit, onReload: () -> Unit) {
+    val now = rememberNow()
+    val window = quiz.window(now)
+    // The moment it opens, load the questions.
+    LaunchedEffect(window) { if (window == QuizWindow.OPEN) onReload() }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(Spacing.md)) {
+        ReadableColumn {
+            FeaturePanel(quiz.title,
+                if (window == QuizWindow.NOT_YET_OPEN) "This practice quiz opens ${formatQuizTime(quiz.opensAt!!)}."
+                else "This practice quiz closed ${quiz.closesAt?.let(::formatQuizTime).orEmpty()}.",
+                Icons.Outlined.Schedule, category = "Practice quiz")
+            Spacer(Modifier.height(Spacing.lg))
+            PrimaryButton("Back", onClick = onBack, modifier = Modifier.fillMaxWidth())
+        }
+    }
+}
+
+/** Typed answer for a fill-in-the-blank question; tinted green/red once checked ([result]). */
+@Composable
+private fun FillBlankInput(value: String, enabled: Boolean, result: Boolean? = null, onChange: (String) -> Unit, onDone: () -> Unit) {
+    val fx = ForensimTheme.colors
+    val cs = MaterialTheme.colorScheme
+    com.forensim.app.core.designsystem.OutlinedTextField(
+        value = value, onValueChange = { onChange(it.take(500)) }, enabled = enabled, singleLine = true,
+        label = { Text("Your answer") }, placeholder = { Text("Type the missing word or phrase") },
+        isError = result == false,
+        trailingIcon = when (result) {
+            true -> ({ Icon(Icons.Outlined.CheckCircle, contentDescription = "Correct", tint = fx.success) })
+            false -> ({ Icon(Icons.Outlined.Close, contentDescription = "Incorrect", tint = cs.error) })
+            null -> null
+        },
+        textStyle = MaterialTheme.typography.bodyLarge,
+        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+            capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
+            autoCorrectEnabled = false,
+            imeAction = androidx.compose.ui.text.input.ImeAction.Done,
+        ),
+        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { onDone() }),
+        modifier = Modifier.fillMaxWidth(),
+    )
 }
 
 @Composable
@@ -386,7 +542,7 @@ private fun AttemptContent(vm: QuizViewModel, s: QuizStage.Attempt) {
     LaunchedEffect(q?.id) { scroll.scrollTo(0) }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = Spacing.md, vertical = Spacing.sm), verticalAlignment = Alignment.CenterVertically) {
-            Text("${vm.answers.size} of ${s.questions.size} answered", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+            Text("${vm.answeredCount(s.questions)} of ${s.questions.size} answered", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
             if (remaining >= 0) {
                 val urgent = remaining < 60
                 Surface(
@@ -397,9 +553,13 @@ private fun AttemptContent(vm: QuizViewModel, s: QuizStage.Attempt) {
                     Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Outlined.Timer, contentDescription = null, modifier = Modifier.size(18.dp).padding(end = 2.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("%d:%02d".format(remaining / 60, remaining % 60),
+                        Text(if (remaining >= 3600) "%d:%02d:%02d".format(remaining / 3600, remaining % 3600 / 60, remaining % 60)
+                            else "%d:%02d".format(remaining / 60, remaining % 60),
                             style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = com.forensim.app.core.designsystem.TabularNumbers),
-                            modifier = Modifier.semantics { contentDescription = "${remaining / 60} minutes ${remaining % 60} seconds left" })
+                            modifier = Modifier.semantics {
+                                contentDescription = (if (remaining >= 3600) "${remaining / 3600} hours " else "") +
+                                    "${remaining % 3600 / 60} minutes ${remaining % 60} seconds left"
+                            })
                     }
                 }
             }
@@ -409,10 +569,17 @@ private fun AttemptContent(vm: QuizViewModel, s: QuizStage.Attempt) {
             ReadableColumn {
                 Spacer(Modifier.height(Spacing.sm))
                 // Fills up to this question once it is answered, so choosing an answer slides the bar right.
-                ProgressRow("Question", (vm.index + if (vm.answers[q.id] != null) 1f else 0f) / s.questions.size, "${vm.index + 1} of ${s.questions.size}")
+                val hasAnswer = if (q.isFillBlank) !vm.textAnswers[q.id].isNullOrBlank() else vm.answers[q.id] != null
+                ProgressRow("Question", (vm.index + if (hasAnswer) 1f else 0f) / s.questions.size, "${vm.index + 1} of ${s.questions.size}")
                 Spacer(Modifier.height(Spacing.md))
-                PageIntro(q.prompt)
-                OptionList(q, vm.answers[q.id], enabled = !vm.busy) { vm.choose(s.attempt.id, q.id, it) }
+                PageIntro(q.prompt, category = if (q.isFillBlank) "Fill in the blank" else null)
+                if (q.isFillBlank) {
+                    FillBlankInput(vm.textAnswers[q.id].orEmpty(), enabled = !vm.busy,
+                        onChange = { vm.typeAnswer(s.attempt.id, q.id, it) },
+                        onDone = { if (vm.index < s.questions.lastIndex) vm.index++ })
+                } else {
+                    OptionList(q, vm.answers[q.id], enabled = !vm.busy) { vm.choose(s.attempt.id, q.id, it) }
+                }
             }
         }
         Row(Modifier.fillMaxWidth().padding(Spacing.md), horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
@@ -425,11 +592,12 @@ private fun AttemptContent(vm: QuizViewModel, s: QuizStage.Attempt) {
         }
     }
     if (confirm) {
-        val unanswered = s.questions.size - vm.answers.size
+        val unanswered = s.questions.size - vm.answeredCount(s.questions)
         AlertDialog(
             onDismissRequest = { confirm = false },
             title = { Text("Submit for grading?") },
-            text = { Text(if (unanswered > 0) "$unanswered question(s) are unanswered and will score zero. You can't change answers after submitting." else "You can't change answers after submitting.") },
+            text = { Text((if (unanswered > 0) "$unanswered question(s) are unanswered and will score zero. " else "") +
+                "You can only take this quiz once, so you can't change your answers after submitting.") },
             confirmButton = { TextButton(onClick = { confirm = false; vm.submit() }) { Text("Submit") } },
             dismissButton = { TextButton(onClick = { confirm = false }) { Text("Keep working") } },
         )
@@ -442,7 +610,7 @@ private fun ResultContent(s: QuizStage.Result, onBack: () -> Unit) {
         ReadableColumn {
             val fraction = s.result.score?.let { sc -> s.result.maxScore?.takeIf { it > 0 }?.let { sc / it } } ?: 0.0
             val celebrate = fraction >= CELEBRATE_AT
-            val correct = s.review?.count { it.chosenOptionId == it.correctOptionId }
+            val correct = s.review?.count { it.right }
             ResultHero(
                 celebrate = celebrate,
                 eyebrow = if (celebrate) "Case closed" else "Quiz submitted",
@@ -469,12 +637,14 @@ private fun ResultContent(s: QuizStage.Result, onBack: () -> Unit) {
                 SectionHeader("Review")
                 review.forEachIndexed { i, r ->
                     val q = s.questions.firstOrNull { it.id == r.questionId }
-                    val right = r.chosenOptionId == r.correctOptionId
+                    val right = r.right
                     ForensimCard(Modifier.padding(bottom = Spacing.sm)) {
                         Text("${i + 1}. ${r.prompt}", style = MaterialTheme.typography.titleSmall)
                         Spacer(Modifier.height(Spacing.xs))
-                        val chosen = q?.options?.firstOrNull { it.id == r.chosenOptionId }?.body ?: "No answer"
-                        val correct = q?.options?.firstOrNull { it.id == r.correctOptionId }?.body ?: ""
+                        val chosen = if (r.isFillBlank) r.chosenText?.takeIf { it.isNotBlank() } ?: "No answer"
+                            else q?.options?.firstOrNull { it.id == r.chosenOptionId }?.body ?: "No answer"
+                        val correct = if (r.isFillBlank) r.correctText.orEmpty()
+                            else q?.options?.firstOrNull { it.id == r.correctOptionId }?.body ?: ""
                         Text((if (right) "Correct: " else "Your answer: ") + chosen, style = MaterialTheme.typography.bodyMedium,
                             color = if (right) ForensimTheme.colors.success else MaterialTheme.colorScheme.error)
                         if (!right) Text("Correct answer: $correct", style = MaterialTheme.typography.bodyMedium)

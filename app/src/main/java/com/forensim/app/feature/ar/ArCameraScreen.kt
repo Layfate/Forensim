@@ -114,7 +114,7 @@ fun rememberArSupport(): ArSupport {
 internal fun displayRotation(context: Context): Int =
     (context.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager).defaultDisplay.rotation
 
-private tailrec fun Context.activity(): Activity? = when (this) {
+internal tailrec fun Context.activity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.activity()
     else -> null
@@ -199,7 +199,7 @@ fun ArCameraScreen(typeKey: String, onBack: () -> Unit) {
 }
 
 @Composable
-private fun Message(text: String, action: Pair<String, () -> Unit>? = null, secondary: Pair<String, () -> Unit>? = null) {
+internal fun Message(text: String, action: Pair<String, () -> Unit>? = null, secondary: Pair<String, () -> Unit>? = null) {
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(Spacing.lg), contentAlignment = Alignment.Center) {
         ForensimCard(Modifier.widthIn(max = 480.dp)) {
             Text(text, style = MaterialTheme.typography.bodyLarge)
@@ -253,6 +253,9 @@ private fun ArView(type: EvidenceType, onSelect: (EvidenceType) -> Unit, onUnava
     val status by renderer.status.collectAsState()
     val labelPoint by renderer.labelPoint.collectAsState()
     var fileOpen by remember { mutableStateOf<EvidenceType?>(null) }
+    // The evidence file stands in the scene above the specimen; a new specimen closes it.
+    LaunchedEffect(type) { fileOpen = null }
+    EvidenceFileInScene(renderer, fileOpen, onClose = { fileOpen = null })
     // The arrows, chips and swipe change it on the same spot; the camera keeps running.
     LaunchedEffect(type) { renderer.show(type) }
     val swipe = rememberSpecimenSwipe(renderer, type, onSelect)
@@ -294,7 +297,7 @@ private fun ArView(type: EvidenceType, onSelect: (EvidenceType) -> Unit, onUnava
 
         error?.let { Message(it) }
 
-        if (fileOpen == null) EvidenceCallout(labelPoint, type, onOpen = { fileOpen = type })
+        EvidenceCallout(labelPoint, type, open = fileOpen != null, onOpen = { fileOpen = if (fileOpen == null) type else null })
 
         SpecimenSwitcher(type, swipe, Modifier.align(Alignment.TopCenter).padding(top = Spacing.md))
 
@@ -327,7 +330,6 @@ private fun ArView(type: EvidenceType, onSelect: (EvidenceType) -> Unit, onUnava
                 }
             }
         }
-        EvidenceFile(fileOpen, onClose = { fileOpen = null })
     }
 
     // ARCore and the GL view follow the screen: camera on while visible, off when it isn't.

@@ -1,12 +1,12 @@
 # Play Console: Store listing (ForenSim)
 
-**App name** (max 30): `ForenSim: Forensic Science Lab`
+**App name** (max 30): `ForenSim`
 
 **Short description** (max 80):
-`Learn forensic science with 3D crime scenes, AR evidence, quizzes and an AI tutor.`
+`Learn forensic science: 3D crime scenes, AR evidence, quizzes and an AI tutor.`
 
 **Category:** Education · **Tags:** Education, Science, Simulation
-**Contact email:** elorde.princeart6881@gmail.com
+**Contact email:** cortiqq@gmail.com
 **Privacy policy URL:** `https://layfate.github.io/Forensim/legal/privacy-policy.html`
 
 ## Full description (max 4000)
@@ -48,6 +48,8 @@ tool for processing real evidence.
 
 ## Graphics checklist
 
+The icon and feature graphic are declared as AI-generated in Play Console (AI asset declaration).
+
 The icon and feature graphic use the glossy maroon background. Regenerate both (and the launcher
 icons) with `python art/scripts/make_icons.py`.
 
@@ -55,7 +57,7 @@ icons) with `python art/scripts/make_icons.py`.
 |---|---|---|
 | App icon | 512 × 512 PNG, 32-bit, ≤ 1 MB | ready: [`icon-512.png`](icon-512.png) |
 | Feature graphic | 1024 × 500 PNG/JPG, no transparency | ready: [`feature-graphic.png`](feature-graphic.png) |
-| Phone screenshots | 2–8, PNG/JPG, 9:16, 1080 × 1920 or larger (≤ 3840 px) | see below |
+| Phone screenshots | 2–8, PNG/JPG, 9:16, 1080 × 1920 or larger (≤ 3840 px) | uploaded 2026-11-26 (8 shots) |
 | 7" / 10" tablet screenshots | optional (recommended if you want tablet visibility) | optional |
 
 ### Suggested phone screenshots (in this order)

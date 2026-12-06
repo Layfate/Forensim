@@ -72,19 +72,21 @@ import com.forensim.app.engine.scene.packagingTip
 import kotlin.math.roundToInt
 
 /** Forensic HUD colours for the AR overlay. */
-private val HudCyan = Color(0xFF3DE3F2)
-private val HudYellow = Color(0xFFF4DC3C)
-private val HudInk = Color(0xFF12161A)
-private val HudPanel = Color(0xF20A1419)
-private val HudMuted = Color(0xFF8FB3BA)
+internal val HudCyan = Color(0xFF3DE3F2)
+internal val HudYellow = Color(0xFFF4DC3C)
+internal val HudInk = Color(0xFF12161A)
+internal val HudPanel = Color(0xF20A1419)
+internal val HudMuted = Color(0xFF8FB3BA)
 
 /**
  * The callout on the specimen in the camera/AR view: a pulsing ring on the item, a leader line,
  * and a yellow "INSPECT …" tag that follows it on screen. Tapping the tag calls [onOpen].
  * [point] is where the top of the specimen is (pixels, from the renderer); null hides it.
+ * While the evidence file stands above the item ([open]), the tag moves below it and reads
+ * "CLOSE FILE".
  */
 @Composable
-internal fun EvidenceCallout(point: ScreenPoint?, type: EvidenceType, onOpen: () -> Unit, modifier: Modifier = Modifier) {
+internal fun EvidenceCallout(point: ScreenPoint?, type: EvidenceType, onOpen: () -> Unit, modifier: Modifier = Modifier, open: Boolean = false) {
     val density = LocalDensity.current
     var labelSize by remember { mutableStateOf(IntSize.Zero) }
     val pulse by rememberInfiniteTransition(label = "pulse").animateFloat(
@@ -105,9 +107,10 @@ internal fun EvidenceCallout(point: ScreenPoint?, type: EvidenceType, onOpen: ()
             // Up and to the right of the item; to the left when there's no room on the right.
             val right = p.x + reach + lw + margin <= w
             val lx = (if (right) p.x + reach else p.x - reach - lw).coerceIn(margin, (w - lw - margin).coerceAtLeast(margin))
-            val ly = (p.y - 96.dp.toPx() - lh).coerceIn(top, bottom.coerceAtLeast(top))
-            // The line meets the tag's lower corner nearest the item.
-            val attach = Offset(if (right) lx else lx + lw, ly + lh)
+            // Above the item, or below it while the file card stands above it.
+            val ly = (if (open) p.y + 56.dp.toPx() else p.y - 96.dp.toPx() - lh).coerceIn(top, bottom.coerceAtLeast(top))
+            // The line meets the tag's corner nearest the item.
+            val attach = Offset(if (right) lx else lx + lw, if (open) ly else ly + lh)
             val dot = Offset(p.x, p.y)
 
             Canvas(Modifier.fillMaxSize()) {
@@ -127,10 +130,11 @@ internal fun EvidenceCallout(point: ScreenPoint?, type: EvidenceType, onOpen: ()
                     .widthIn(max = 240.dp)
                     .drawBehind { tagFrame() }
                     .clickable(onClick = onOpen)
-                    .semantics { role = Role.Button; contentDescription = "Inspect ${type.displayName}: open the evidence file" }
+                    .semantics { role = Role.Button
+                        contentDescription = if (open) "Close the evidence file" else "Inspect ${type.displayName}: open the evidence file" }
                     .padding(horizontal = 14.dp, vertical = 9.dp),
             ) {
-                Text("INSPECT ${type.displayName.uppercase()}", color = HudInk, fontWeight = FontWeight.Black,
+                Text(if (open) "✕ CLOSE FILE" else "INSPECT ${type.displayName.uppercase()}", color = HudInk, fontWeight = FontWeight.Black,
                     fontSize = 16.sp, letterSpacing = 0.6.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
@@ -138,7 +142,7 @@ internal fun EvidenceCallout(point: ScreenPoint?, type: EvidenceType, onOpen: ()
 }
 
 /** Yellow tag with a thin dark inner line and corner ticks. */
-private fun DrawScope.tagFrame() {
+internal fun DrawScope.tagFrame() {
     drawRect(HudYellow)
     val i = 3.dp.toPx()
     drawRect(HudInk.copy(alpha = 0.55f), topLeft = Offset(i, i), size = Size(size.width - 2 * i, size.height - 2 * i),
@@ -154,7 +158,7 @@ private fun DrawScope.tagFrame() {
 }
 
 /** Dark glass panel with a faint cyan outline and bright cyan corner brackets. */
-private fun DrawScope.hudFrame(fill: Color = HudPanel) {
+internal fun DrawScope.hudFrame(fill: Color = HudPanel) {
     drawRect(fill)
     drawRect(HudCyan.copy(alpha = 0.35f), style = Stroke(1.dp.toPx()))
     val t = 22.dp.toPx()
@@ -168,86 +172,41 @@ private fun DrawScope.hudFrame(fill: Color = HudPanel) {
 }
 
 /**
- * The evidence file opened from the callout: what the item is, its size and category, how to
- * recognise it, and how to collect and package it, on a forensic HUD panel. Tap outside or ✕ to close.
+ * Shows [type]'s evidence file as a hologram card in [renderer]'s scene (none when null), and
+ * lets Back close it ([onClose]).
  */
 @Composable
-internal fun EvidenceFile(type: EvidenceType?, onClose: () -> Unit) {
-    // Keep the last item while the panel animates out.
-    var shown by remember { mutableStateOf(type) }
-    if (type != null) shown = type
-    // Back closes the file instead of leaving the camera.
+internal fun EvidenceFileInScene(renderer: SpecimenRenderer, type: EvidenceType?, onClose: () -> Unit) {
     androidx.activity.compose.BackHandler(enabled = type != null, onBack = onClose)
-    AnimatedVisibility(type != null, enter = fadeIn() + scaleIn(initialScale = 0.94f), exit = fadeOut() + scaleOut(targetScale = 0.96f)) {
-        val t = shown ?: return@AnimatedVisibility
-        Box(
-            Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f))
-                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClose),
-            contentAlignment = Alignment.Center,
-        ) {
-            Column(
-                Modifier.padding(Spacing.md).widthIn(max = 520.dp).fillMaxWidth().heightIn(max = 640.dp)
-                    .drawBehind { hudFrame() }
-                    // Taps on the panel itself don't close it.
-                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                FileHeader(t, onClose)
-                Field("Description", t.description)
-                Row(horizontalArrangement = Arrangement.spacedBy(Spacing.md)) {
-                    Field("Category", SpecimenCategory.of(t).label, Modifier.weight(1f))
-                    Field("Approx. size", sizeText(t), Modifier.weight(1f))
-                }
-                specimenFeatures[t]?.takeIf { it.isNotEmpty() }?.let { features ->
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Caption("Identifying features")
-                        features.forEach { f ->
-                            Text(f.uppercase(), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.3.sp)
-                            DashedRule()
-                        }
-                    }
-                }
-                Field("Collect with: ${t.recommendedCollect.label}", t.collectTip)
-                Field("Package in: ${t.recommendedPackaging.joinToString(" or ") { it.label.lowercase() }}", t.packagingTip)
-            }
-        }
+    androidx.compose.runtime.LaunchedEffect(renderer, type) {
+        val art = type?.let { t -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { HoloCardArt.render(evidenceCardContent(t)) } }
+        renderer.showFile(art)
     }
 }
 
-@Composable
-private fun FileHeader(t: EvidenceType, onClose: () -> Unit) {
-    Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Icon(Icons.Outlined.Fingerprint, contentDescription = null, tint = HudCyan, modifier = Modifier.size(30.dp).padding(top = 2.dp))
-        Column(Modifier.weight(1f)) {
-            Text(t.displayName.uppercase(), color = HudCyan, fontSize = 22.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
-            Text("EVIDENCE FILE · ${SpecimenCategory.of(t).label.uppercase()}", color = HudMuted, fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold, letterSpacing = 1.2.sp)
-        }
-        // Close: yellow bracket box with an X.
-        Box(
-            Modifier.size(44.dp).drawBehind {
-                val t2 = 9.dp.toPx(); val s = 2.dp.toPx()
-                for ((x, y, dx, dy) in listOf(
-                    listOf(0f, 0f, 1f, 1f), listOf(size.width, 0f, -1f, 1f), listOf(0f, size.height, 1f, -1f), listOf(size.width, size.height, -1f, -1f),
-                )) {
-                    drawLine(HudYellow, Offset(x, y), Offset(x + t2 * dx, y), strokeWidth = s)
-                    drawLine(HudYellow, Offset(x, y), Offset(x, y + t2 * dy), strokeWidth = s)
-                }
-            }.clickable(onClick = onClose).semantics { contentDescription = "Close evidence file" },
-            contentAlignment = Alignment.Center,
-        ) { Icon(Icons.Outlined.Close, contentDescription = null, tint = HudYellow) }
-    }
-}
+/**
+ * The evidence file for [t], for the hologram card in the AR scene: what the item is, its
+ * category and size, how to recognise it, and how to collect and package it.
+ */
+internal fun evidenceCardContent(t: EvidenceType) = HoloCardContent(
+    title = t.displayName,
+    kicker = "Evidence file · ${SpecimenCategory.of(t).label}",
+    description = t.description,
+    facts = listOf("Category" to SpecimenCategory.of(t).label, "Approx. size" to sizeText(t)),
+    bullets = specimenFeatures[t].orEmpty(),
+    notes = listOf(
+        "Collect with: ${t.recommendedCollect.label}" to t.collectTip,
+        "Package in: ${t.recommendedPackaging.joinToString(" or ") { it.label.lowercase() }}" to t.packagingTip,
+    ),
+)
 
 @Composable
-private fun Caption(text: String) {
+internal fun Caption(text: String) {
     Text(text.uppercase(), color = HudCyan.copy(alpha = 0.8f), fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp)
 }
 
 @Composable
-private fun Field(caption: String, value: String, modifier: Modifier = Modifier) {
+internal fun Field(caption: String, value: String, modifier: Modifier = Modifier) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Caption(caption)
         Text(value, color = Color.White, style = MaterialTheme.typography.bodyMedium)
@@ -257,7 +216,7 @@ private fun Field(caption: String, value: String, modifier: Modifier = Modifier)
 }
 
 @Composable
-private fun DashedRule() {
+internal fun DashedRule() {
     Canvas(Modifier.fillMaxWidth().height(1.dp)) {
         drawLine(HudCyan.copy(alpha = 0.35f), Offset(0f, 0f), Offset(size.width, 0f), strokeWidth = 1.dp.toPx(),
             pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 7f)))

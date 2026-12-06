@@ -28,6 +28,8 @@ import kotlin.math.sin
  * fog. Models are read from [assets]; without it (or when a file is missing) callers fall back to
  * primitives.
  */
+private const val CAPTURE_WIDTH = 640
+
 abstract class GlesRenderer(private val assets: AssetManager? = null) : GLSurfaceView.Renderer {
     private var program = 0
     private var uMap = 0
@@ -163,6 +165,29 @@ abstract class GlesRenderer(private val assets: AssetManager? = null) : GLSurfac
         GLES30.glUniform3f(uRoomLight, roomLight.x, roomLight.y, roomLight.z)
         draw()
         flushTransparent()
+        drawOverlay()
+        captures.poll()?.let { cb -> cb(readFrame()) }
+    }
+
+    private val captures = java.util.concurrent.ConcurrentLinkedQueue<(android.graphics.Bitmap) -> Unit>()
+
+    /**
+     * Grab the next finished frame (only what GL drew, no UI on top), scaled down to at most
+     * [CAPTURE_WIDTH] wide. [onFrame] runs on the GL thread.
+     */
+    fun captureNextFrame(onFrame: (android.graphics.Bitmap) -> Unit) { captures.add(onFrame) }
+
+    private fun readFrame(): android.graphics.Bitmap {
+        val w = surfaceWidth; val h = surfaceHeight
+        val buf = java.nio.ByteBuffer.allocateDirect(w * h * 4).order(java.nio.ByteOrder.nativeOrder())
+        GLES30.glReadPixels(0, 0, w, h, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, buf)
+        val raw = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+        buf.rewind()
+        raw.copyPixelsFromBuffer(buf)
+        // GL rows start at the bottom: flip, and scale down in the same step.
+        val scale = minOf(1f, CAPTURE_WIDTH.toFloat() / w)
+        val m = android.graphics.Matrix().apply { postScale(scale, -scale) }
+        return android.graphics.Bitmap.createBitmap(raw, 0, 0, w, h, m, true).also { raw.recycle() }
     }
 
     protected abstract fun update(dt: Float)
@@ -170,6 +195,13 @@ abstract class GlesRenderer(private val assets: AssetManager? = null) : GLSurfac
 
     /** Drawn after the clear and before the scene, with its own program (the AR camera image). */
     protected open fun drawBackground() {}
+
+    /**
+     * Last in the frame, after everything else (transparent parts included), with its own GL
+     * program if it likes: e.g. an AR label drawn with a texture shader. The renderer's program is
+     * not restored afterwards, so draw nothing with the base helpers here.
+     */
+    protected open fun drawOverlay() {}
 
     /**
      * For views whose [view] and [projection] come from elsewhere (ARCore): the eye position and
@@ -439,9 +471,18 @@ abstract class GlesRenderer(private val assets: AssetManager? = null) : GLSurfac
     }
 
     /** Draw a cube with an arbitrary pre-built model matrix (used by the viewer for rotations). */
-    protected fun drawCubeModel(m: FloatArray, color: FloatArray, emissive: Float = 0f) {
+    protected fun drawCubeModel(m: FloatArray, color: FloatArray, emissive: Float = 0f, opacity: Float = 1f) {
         System.arraycopy(m, 0, model, 0, 16)
+        if (opacity >= 1f) { submit(cube, color, emissive); return }
+        resetMaterial()
+        GLES30.glEnable(GLES30.GL_BLEND)
+        GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+        GLES30.glDepthMask(false)
+        GLES30.glUniform1f(uOpacity, opacity)
         submit(cube, color, emissive)
+        GLES30.glUniform1f(uOpacity, 1f)
+        GLES30.glDepthMask(true)
+        GLES30.glDisable(GLES30.GL_BLEND)
     }
 
     /**
@@ -464,6 +505,21 @@ abstract class GlesRenderer(private val assets: AssetManager? = null) : GLSurfac
     protected fun drawCylinderModel(m: FloatArray, color: FloatArray, emissive: Float = 0f) {
         System.arraycopy(m, 0, model, 0, 16)
         submit(cylinder, color, emissive)
+    }
+
+    /** A unit sphere (diameter 1) placed by [m]; [opacity] below 1 draws it see-through. */
+    protected fun drawSphereModel(m: FloatArray, color: FloatArray, emissive: Float = 0f, opacity: Float = 1f) {
+        System.arraycopy(m, 0, model, 0, 16)
+        if (opacity >= 1f) { submit(sphere, color, emissive); return }
+        resetMaterial()
+        GLES30.glEnable(GLES30.GL_BLEND)
+        GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+        GLES30.glDepthMask(false)
+        GLES30.glUniform1f(uOpacity, opacity)
+        submit(sphere, color, emissive)
+        GLES30.glUniform1f(uOpacity, 1f)
+        GLES30.glDepthMask(true)
+        GLES30.glDisable(GLES30.GL_BLEND)
     }
 
     // ------------------------------------------------------------------ .glb models

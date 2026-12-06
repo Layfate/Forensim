@@ -1,5 +1,8 @@
 package com.forensim.app.feature.student
 
+import com.forensim.app.core.model.QuizWindow
+import com.forensim.app.core.model.scheduleLine
+import com.forensim.app.core.model.window
 import androidx.compose.ui.res.stringResource
 import com.forensim.app.R
 import androidx.compose.foundation.lazy.items
@@ -51,6 +54,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.contentDescription
@@ -116,7 +120,11 @@ data class StudentDashboard(
         }
 
     val pendingGraded: List<Quiz>
-        get() = quizzes.filter { q -> q.isGraded && attempts.none { it.quizId == q.id && it.status == "submitted" } }
+        get() = quizzes.filter { q ->
+            q.isGraded && attempts.none { it.quizId == q.id && it.status == "submitted" } &&
+                // A closed quiz can't be started any more; it stays only if an attempt is still open.
+                (q.window() != QuizWindow.CLOSED || attempts.any { it.quizId == q.id && it.status == "in_progress" })
+        }
 
     val practiceQuizzes: List<Quiz> get() = quizzes.filter { !it.isGraded }
 
@@ -321,7 +329,7 @@ fun HomeScreen(
                         cases = scoredCases.size.toString(),
                     )
                     Spacer(Modifier.height(Spacing.sm))
-                    OfflineBanner(fromCache)
+                    OfflineBanner(fromCache, vm::load)
                     // Admin announcement (system_settings.system_notice); hidden when blank.
                     d.notice?.let { Banner(it, Tone.NEUTRAL, Icons.Outlined.Campaign) }
                 }
@@ -373,8 +381,8 @@ fun HomeScreen(
                 if (d.pendingGraded.isNotEmpty()) {
                     item("graded-header") { SectionHeader(stringResource(R.string.graded_work)) }
                     items(d.pendingGraded, key = { "graded:${it.id}" }) { q ->
-                        val used = d.attempts.count { it.quizId == q.id }
                         val open = d.attempts.any { it.quizId == q.id && it.status == "in_progress" }
+                        val notYet = q.window() == QuizWindow.NOT_YET_OPEN
                         ForensimCard(onClick = { openQuiz(q.id) }) {
                             Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm), verticalAlignment = Alignment.CenterVertically) {
                                 IconTile(Icons.Outlined.AssignmentTurnedIn, size = 40.dp,
@@ -382,11 +390,13 @@ fun HomeScreen(
                                 Column(Modifier.weight(1f)) {
                                     Text(q.title, style = MaterialTheme.typography.titleMedium)
                                     val minutes = q.timeLimitSeconds?.let { stringResource(R.string.min_short, it / 60) + " · " }.orEmpty()
-                                    val attempts = q.maxAttempts?.let { stringResource(R.string.attempts_left, (it - used).coerceAtLeast(0), it) }
-                                        ?: stringResource(R.string.unlimited_attempts)
-                                    Text(minutes + attempts, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    val schedule = q.scheduleLine() ?: stringResource(R.string.quiz_open_now)
+                                    Text(minutes + schedule, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                                StatusChip(if (open) stringResource(R.string.in_progress) else stringResource(R.string.due), if (open) Tone.ATTENTION else Tone.PRIMARY)
+                                StatusChip(
+                                    when { open -> stringResource(R.string.in_progress); notYet -> stringResource(R.string.quiz_upcoming); else -> stringResource(R.string.due) },
+                                    when { open -> Tone.ATTENTION; notYet -> Tone.NEUTRAL; else -> Tone.PRIMARY },
+                                )
                             }
                         }
                     }
@@ -648,28 +658,31 @@ private fun QuizOfTheDayCard(quiz: DailyQuiz, modifier: Modifier) {
 
 @Composable
 private fun SubjectMiniCard(s: com.forensim.app.core.model.SubjectClass, done: Int, total: Int, onClick: () -> Unit) {
-    // Framed like the professor's class card: their cover photo, or else their class color.
-    val tint = com.forensim.app.feature.classes.classTint(com.forensim.app.feature.classes.ClassColor.from(s.color))
+    // Same look as the class cards: the class's banner (its colour or cover photo), then progress.
+    val color = com.forensim.app.feature.classes.ClassColor.from(s.color)
+    val banner = com.forensim.app.feature.classes.bannerColors(color)
+    val cs = MaterialTheme.colorScheme
+    val dark = cs.surface.luminance() < 0.5f
     ForensimCard(modifier = Modifier.width(240.dp), onClick = onClick, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
-      com.forensim.app.feature.classes.ClassCardBackground(s.coverPath, tint) { colors ->
-       androidx.compose.foundation.layout.Column(Modifier.fillMaxWidth().padding(Spacing.md)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-            IconTile(moduleIcon(s.slug), size = 44.dp, container = colors.inner, content = colors.content)
-            Column(Modifier.weight(1f)) {
-                Text(stringResource(R.string.subject_n, s.position), style = MaterialTheme.typography.labelMedium, color = colors.variant)
-                Text(s.title, style = MaterialTheme.typography.titleSmall, color = colors.content, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.height(40.dp))
-            }
+        com.forensim.app.feature.classes.ClassBanner(color, patternKey = s.joinCode ?: s.slug, coverPath = s.coverPath, height = 104.dp) {
+            com.forensim.app.feature.classes.BannerTag(stringResource(R.string.subject_n, s.position),
+                Modifier.align(Alignment.TopStart).padding(10.dp))
+            Icon(moduleIcon(s.slug), contentDescription = null, tint = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.22f),
+                modifier = Modifier.align(Alignment.TopEnd).padding(10.dp).size(28.dp))
+            Text(s.title, style = MaterialTheme.typography.titleSmall, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                color = androidx.compose.ui.graphics.Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.align(Alignment.BottomStart).padding(start = Spacing.md, end = Spacing.md, bottom = 10.dp))
         }
-        Spacer(Modifier.height(Spacing.sm))
-        if (total == 0) {
-            Text(stringResource(R.string.no_lessons_unlocked), style = MaterialTheme.typography.bodySmall, color = colors.variant)
-        } else {
-            ProgressRow(stringResource(R.string.lessons), done / total.toFloat(), stringResource(R.string.done_of, done, total),
-                detailColor = colors.variant, barColor = colors.content, trackColor = colors.track)
+        androidx.compose.foundation.layout.Column(Modifier.fillMaxWidth().padding(Spacing.md)) {
+            // Same row in both cases (label, detail, bar), so a subject with no lessons yet is exactly
+            // as tall as the others: an empty bar and "None unlocked yet" instead of a shorter line.
+            ProgressRow(
+                stringResource(R.string.lessons),
+                if (total == 0) 0f else done / total.toFloat(),
+                if (total == 0) stringResource(R.string.none_unlocked_yet) else stringResource(R.string.done_of, done, total),
+                detailColor = cs.onSurfaceVariant, barColor = if (dark) banner.light else banner.deep, trackColor = cs.surfaceContainerHighest,
+            )
         }
-       }
-      }
     }
 }
 

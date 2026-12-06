@@ -200,9 +200,11 @@ fun UploadPdfScreen(vm: ProfessorViewModel, classId: String?, onBack: () -> Unit
  */
 class QuizDraftViewModel : androidx.lifecycle.ViewModel() {
     var title by mutableStateOf("")
-    var graded by mutableStateOf(false)
+    var graded by mutableStateOf(true)
     var minutes by mutableStateOf("")
-    var attempts by mutableStateOf("2")
+    /** When students can start taking it; null = right away / no deadline. */
+    var opensAt by mutableStateOf<java.time.Instant?>(null)
+    var closesAt by mutableStateOf<java.time.Instant?>(null)
     internal val questions = mutableStateListOf(DraftQuestion())
     /** How many AI questions were just added (shows the "check them" note). */
     var aiAdded by mutableStateOf<Int?>(null)
@@ -219,13 +221,19 @@ class QuizDraftViewModel : androidx.lifecycle.ViewModel() {
 
 internal class DraftQuestion {
     var prompt by mutableStateOf("")
+    /** False = multiple choice, true = fill in the blank. */
+    var fillBlank by mutableStateOf(false)
     val options = mutableStateListOf("", "")
     var correct by mutableIntStateOf(-1)
+    /** Fill in the blank: every answer that counts as correct (case and extra spaces are ignored). */
+    val answers = mutableStateListOf("")
     var explanation by mutableStateOf("")
 
-    val complete: Boolean get() = prompt.isNotBlank() && options.size >= 2 && options.all { it.isNotBlank() } && correct in options.indices
-    val blank: Boolean get() = prompt.isBlank() && options.all { it.isBlank() } && explanation.isBlank()
-    fun toDraft() = QuizDraftQuestion(prompt, options.toList(), correct, explanation)
+    val complete: Boolean get() = prompt.isNotBlank() && if (fillBlank) answers.any { it.isNotBlank() }
+        else options.size >= 2 && options.all { it.isNotBlank() } && correct in options.indices
+    val blank: Boolean get() = prompt.isBlank() && options.all { it.isBlank() } && answers.all { it.isBlank() } && explanation.isBlank()
+    fun toDraft() = QuizDraftQuestion(prompt, if (fillBlank) emptyList() else options.toList(), if (fillBlank) 0 else correct, explanation,
+        fillBlank = fillBlank, answers = if (fillBlank) answers.filter { it.isNotBlank() } else emptyList())
 
     companion object {
         fun from(g: com.forensim.app.core.data.GeneratedQuestion) = DraftQuestion().apply {
@@ -262,17 +270,17 @@ fun CreateQuizScreen(vm: ProfessorViewModel, classId: String?, onBack: () -> Uni
             var title by draft::title
             var graded by draft::graded
             var minutes by draft::minutes
-            var attempts by draft::attempts
             val questions = draft.questions
             val aiAdded = draft.aiAdded
 
             val target = selected?.let { d.classById(it) }
             val incomplete = questions.indexOfFirst { !it.complete }
-            val ready = target != null && title.trim().length >= 3 && incomplete < 0 && !vm.publishing
+            val scheduleIssue = scheduleProblem(draft.opensAt, draft.closesAt)
+            val ready = target != null && title.trim().length >= 3 && incomplete < 0 && scheduleIssue == null && !vm.publishing
 
             Column(Modifier.fillMaxSize().padding(inner).imePadding().verticalScroll(rememberScrollState()).padding(horizontal = Spacing.md)) {
                 ReadableColumn {
-                    PageIntro("New quiz", Modifier.padding(top = Spacing.md), description = "Multiple choice, for one of your classes only. Answers are kept on the server and graded there.")
+                    PageIntro("New quiz", Modifier.padding(top = Spacing.md), description = "Multiple choice and fill-in-the-blank questions, for one of your classes only. Answers are kept on the server and graded there.")
                     ClassPicker(d, selected) { selected = it }
                     aiAdded?.let { n ->
                         var reportingDraft by remember { mutableStateOf(false) }
@@ -291,7 +299,8 @@ fun CreateQuizScreen(vm: ProfessorViewModel, classId: String?, onBack: () -> Uni
                                 onSubmit = { reason, details ->
                                     reportingDraft = false
                                     val excerpt = questions.mapIndexed { i, q ->
-                                        "${i + 1}. ${q.prompt}\n" + q.options.mapIndexed { j, o -> "  ${if (j == q.correct) "*" else "-"} $o" }.joinToString("\n")
+                                        "${i + 1}. ${q.prompt}\n" + if (q.fillBlank) "  Answer: " + q.answers.filter { it.isNotBlank() }.joinToString(" / ")
+                                            else q.options.mapIndexed { j, o -> "  ${if (j == q.correct) "*" else "-"} $o" }.joinToString("\n")
                                     }.joinToString("\n")
                                     vm.reportAiDraft(reason, details, excerpt) { reportNotice = it }
                                 },
@@ -302,23 +311,21 @@ fun CreateQuizScreen(vm: ProfessorViewModel, classId: String?, onBack: () -> Uni
                     OutlinedTextField(title, { title = it }, label = { Text("Quiz title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     Spacer(Modifier.height(Spacing.sm))
                     Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-                        FilterChip(selected = !graded, onClick = { graded = false }, label = { Text("Practice") })
                         FilterChip(selected = graded, onClick = { graded = true }, label = { Text("Graded") })
+                        FilterChip(selected = !graded, onClick = { graded = false }, label = { Text("Practice") })
                     }
-                    Text(if (graded) "Counts toward grades. Questions stay hidden until a student starts an attempt."
+                    Text(if (graded) "Counts toward grades. Each student can take it once. Questions stay hidden until they start."
                         else "Instant feedback after each answer. Not graded.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (graded) {
                         Spacer(Modifier.height(Spacing.sm))
-                        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                            OutlinedTextField(minutes, { v -> minutes = v.filter(Char::isDigit).take(3) }, label = { Text("Time limit (min)") },
-                                placeholder = { Text("None") }, singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
-                            OutlinedTextField(attempts, { v -> attempts = v.filter(Char::isDigit).take(2) }, label = { Text("Attempts") },
-                                placeholder = { Text("Unlimited") }, singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
-                        }
+                        OutlinedTextField(minutes, { v -> minutes = v.filter(Char::isDigit).take(3) }, label = { Text("Time limit (min)") },
+                            placeholder = { Text("None") }, singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
                     }
+
+                    SectionHeader("Schedule")
+                    QuizScheduleEditor(draft.opensAt, draft.closesAt, onOpensAt = { draft.opensAt = it }, onClosesAt = { draft.closesAt = it })
 
                     questions.forEachIndexed { qi, q ->
                         SectionHeader("Question ${qi + 1}", trailing = if (questions.size > 1) ({
@@ -339,8 +346,9 @@ fun CreateQuizScreen(vm: ProfessorViewModel, classId: String?, onBack: () -> Uni
                     Spacer(Modifier.height(Spacing.md))
                     when {
                         vm.publishError != null -> Banner(vm.publishError!!, Tone.ERROR)
-                        incomplete >= 0 && title.isNotBlank() ->
-                            Banner("Question ${incomplete + 1}: fill in the question and every choice, and mark the correct answer.", Tone.NEUTRAL)
+                        incomplete >= 0 && title.isNotBlank() -> Banner(
+                            if (questions[incomplete].fillBlank) "Question ${incomplete + 1}: write the question and at least one accepted answer."
+                            else "Question ${incomplete + 1}: fill in the question and every choice, and mark the correct answer.", Tone.NEUTRAL)
                     }
                     Spacer(Modifier.height(Spacing.md))
                     PrimaryButton(
@@ -351,7 +359,7 @@ fun CreateQuizScreen(vm: ProfessorViewModel, classId: String?, onBack: () -> Uni
                         onClick = {
                             vm.createQuiz(target ?: return@PrimaryButton, title, graded,
                                 if (graded) minutes.toIntOrNull()?.takeIf { it > 0 } else null,
-                                if (graded) attempts.toIntOrNull()?.takeIf { it > 0 } else null,
+                                draft.opensAt, draft.closesAt,
                                 questions.map { it.toDraft() }, onDone = onBack)
                         },
                     )
@@ -365,36 +373,75 @@ fun CreateQuizScreen(vm: ProfessorViewModel, classId: String?, onBack: () -> Uni
 @Composable
 private fun QuestionEditor(q: DraftQuestion) {
     ForensimCard {
-        OutlinedTextField(q.prompt, { q.prompt = it }, label = { Text("Question") }, modifier = Modifier.fillMaxWidth(), minLines = 2)
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+            FilterChip(selected = !q.fillBlank, onClick = { q.fillBlank = false }, label = { Text("Multiple choice") })
+            FilterChip(selected = q.fillBlank, onClick = { q.fillBlank = true }, label = { Text("Fill in the blank") })
+        }
+        Spacer(Modifier.height(Spacing.xs))
+        OutlinedTextField(q.prompt, { q.prompt = it }, label = { Text("Question") }, modifier = Modifier.fillMaxWidth(), minLines = 2,
+            placeholder = if (q.fillBlank) ({ Text("e.g. The ridge pattern found in most fingerprints is the ____.") }) else null)
         Spacer(Modifier.height(Spacing.sm))
-        Text("Choices — select the correct one", style = MaterialTheme.typography.labelLarge)
-        q.options.forEachIndexed { oi, text ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                RadioButton(selected = q.correct == oi, onClick = { q.correct = oi },
-                    modifier = Modifier.semantics { contentDescription = "Mark choice ${oi + 1} correct" })
-                OutlinedTextField(text, { q.options[oi] = it }, label = { Text("Choice ${oi + 1}") }, singleLine = true,
-                    modifier = Modifier.weight(1f))
-                if (q.options.size > 2) {
-                    IconButton(onClick = {
-                        q.options.removeAt(oi)
-                        q.correct = when {
-                            q.correct == oi -> -1
-                            q.correct > oi -> q.correct - 1
-                            else -> q.correct
-                        }
-                    }) { Icon(Icons.Outlined.Close, contentDescription = "Remove choice ${oi + 1}") }
+        if (q.fillBlank) FillBlankAnswers(q) else ChoiceEditor(q)
+        OutlinedTextField(q.explanation, { q.explanation = it }, label = { Text("Explanation shown after answering (optional)") },
+            modifier = Modifier.fillMaxWidth(), minLines = 2)
+    }
+}
+
+@Composable
+private fun ChoiceEditor(q: DraftQuestion) {
+    Text("Choices — select the correct one", style = MaterialTheme.typography.labelLarge)
+    q.options.forEachIndexed { oi, text ->
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            RadioButton(selected = q.correct == oi, onClick = { q.correct = oi },
+                modifier = Modifier.semantics { contentDescription = "Mark choice ${oi + 1} correct" })
+            OutlinedTextField(text, { q.options[oi] = it }, label = { Text("Choice ${oi + 1}") }, singleLine = true,
+                modifier = Modifier.weight(1f))
+            if (q.options.size > 2) {
+                IconButton(onClick = {
+                    q.options.removeAt(oi)
+                    q.correct = when {
+                        q.correct == oi -> -1
+                        q.correct > oi -> q.correct - 1
+                        else -> q.correct
+                    }
+                }) { Icon(Icons.Outlined.Close, contentDescription = "Remove choice ${oi + 1}") }
+            }
+        }
+    }
+    if (q.options.size < 6) {
+        TextButton(onClick = { q.options.add("") }) {
+            Icon(Icons.Outlined.Add, contentDescription = null)
+            Spacer(Modifier.width(Spacing.xs))
+            Text("Add choice")
+        }
+    }
+}
+
+/** Accepted answers for a fill-in-the-blank question: the first is the main one, the rest alternatives. */
+@Composable
+private fun FillBlankAnswers(q: DraftQuestion) {
+    Text("Correct answer", style = MaterialTheme.typography.labelLarge)
+    Text("Students type their answer. Capital letters and extra spaces don't matter. Add other spellings or wordings that should also count.",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Spacer(Modifier.height(Spacing.xs))
+    q.answers.forEachIndexed { ai, text ->
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(text, { q.answers[ai] = it.take(200) },
+                label = { Text(if (ai == 0) "Answer" else "Also accept") }, singleLine = true, modifier = Modifier.weight(1f))
+            if (q.answers.size > 1) {
+                IconButton(onClick = { q.answers.removeAt(ai) }) {
+                    Icon(Icons.Outlined.Close, contentDescription = if (ai == 0) "Remove answer" else "Remove alternative answer $ai")
                 }
             }
         }
-        if (q.options.size < 6) {
-            TextButton(onClick = { q.options.add("") }) {
-                Icon(Icons.Outlined.Add, contentDescription = null)
-                Spacer(Modifier.width(Spacing.xs))
-                Text("Add choice")
-            }
+        Spacer(Modifier.height(Spacing.xs))
+    }
+    if (q.answers.size < 10) {
+        TextButton(onClick = { q.answers.add("") }) {
+            Icon(Icons.Outlined.Add, contentDescription = null)
+            Spacer(Modifier.width(Spacing.xs))
+            Text("Add another accepted answer")
         }
-        OutlinedTextField(q.explanation, { q.explanation = it }, label = { Text("Explanation shown after answering (optional)") },
-            modifier = Modifier.fillMaxWidth(), minLines = 2)
     }
 }
 

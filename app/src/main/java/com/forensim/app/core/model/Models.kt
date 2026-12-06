@@ -197,8 +197,12 @@ data class Question(
     val position: Int,
     val prompt: String,
     val objective: String = "",
+    /** "choice" (multiple choice) or "fill_blank" (typed answer, no options). */
+    val kind: String = "choice",
     @SerialName("question_options") val options: List<QuestionOption> = emptyList(),
-)
+) {
+    val isFillBlank: Boolean get() = kind == "fill_blank"
+}
 
 @Serializable
 data class QuizAttempt(
@@ -218,7 +222,9 @@ data class QuizAttempt(
 @Serializable
 data class QuizResponse(
     @SerialName("question_id") val questionId: String,
-    @SerialName("option_id") val optionId: String,
+    @SerialName("option_id") val optionId: String? = null,
+    /** Typed answer for a fill-in-the-blank question. */
+    @SerialName("text_answer") val textAnswer: String? = null,
 )
 
 @Serializable
@@ -235,15 +241,26 @@ data class SubmitResult(
 data class ReviewItem(
     @SerialName("question_id") val questionId: String,
     val prompt: String,
+    val kind: String = "choice",
     @SerialName("chosen_option_id") val chosenOptionId: String? = null,
-    @SerialName("correct_option_id") val correctOptionId: String,
+    @SerialName("correct_option_id") val correctOptionId: String? = null,
+    /** Fill-in-the-blank: what the student typed, and the accepted answer(s) joined by " / ". */
+    @SerialName("chosen_text") val chosenText: String? = null,
+    @SerialName("correct_text") val correctText: String? = null,
+    /** Graded on the server; null only from an older server, where the option ids decide. */
+    @SerialName("is_correct") val isCorrect: Boolean? = null,
     val explanation: String = "",
-)
+) {
+    val right: Boolean get() = isCorrect ?: (chosenOptionId != null && chosenOptionId == correctOptionId)
+    val isFillBlank: Boolean get() = kind == "fill_blank"
+}
 
 @Serializable
 data class PracticeFeedback(
     val correct: Boolean,
-    @SerialName("correct_option_id") val correctOptionId: String,
+    @SerialName("correct_option_id") val correctOptionId: String? = null,
+    /** Fill-in-the-blank: the accepted answer(s), joined by " / ". */
+    @SerialName("correct_answer") val correctAnswer: String? = null,
     val explanation: String = "",
 )
 

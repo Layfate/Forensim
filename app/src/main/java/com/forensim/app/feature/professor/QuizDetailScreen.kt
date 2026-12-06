@@ -5,6 +5,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.background
@@ -56,6 +57,11 @@ import com.forensim.app.core.designsystem.Tone
 import com.forensim.app.core.designsystem.WorkspaceList
 import com.forensim.app.core.designsystem.outOf
 import com.forensim.app.core.model.QuizAttempt
+import com.forensim.app.core.model.QuizWindow
+import com.forensim.app.core.model.closesAt
+import com.forensim.app.core.model.formatQuizTime
+import com.forensim.app.core.model.opensAt
+import com.forensim.app.core.model.window
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -157,6 +163,7 @@ internal fun ProfessorQuizDetail(vm: ProfessorViewModel, quizId: String, onBack:
                     }
                 }
                 vm.message?.let { msg -> item("feedback") { Spacer(Modifier.height(Spacing.sm)); Banner(msg, Tone.PRIMARY) } }
+                item("schedule") { ScheduleCard(vm, q) }
                 item("stats") {
                     Spacer(Modifier.height(Spacing.sm))
                     DashboardStats(
@@ -185,7 +192,7 @@ internal fun ProfessorQuizDetail(vm: ProfessorViewModel, quizId: String, onBack:
                     } else ForensimCard {
                         latest.forEachIndexed { i, a ->
                             if (i > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                            ResultRow(d.name(a.studentId), a, attempts = byStudent[a.studentId]?.size ?: 1)
+                            ResultRow(d.name(a.studentId), a)
                         }
                     }
                 }
@@ -252,10 +259,10 @@ private fun scoresCsv(latest: List<QuizAttempt>, byStudent: Map<String, List<Qui
     val rows = latest.map { a ->
         val pct = if (a.score != null && (a.maxScore ?: 0.0) > 0) "%.1f%%".format(java.util.Locale.US, a.score / a.maxScore!! * 100) else ""
         listOf(name(a.studentId), if (a.late) "Late" else "Submitted", num(a.score), num(a.maxScore), pct,
-            byStudent[a.studentId]?.size ?: 1, a.submittedAt?.let(::submittedLabel) ?: "")
-    } + waiting.map { listOf(name(it), "Not submitted", "", "", "", 0, "") }
+            a.submittedAt?.let(::submittedLabel) ?: "")
+    } + waiting.map { listOf(name(it), "Not submitted", "", "", "", "") }
     return buildString {
-        appendLine("No.,Student,Status,Score,Max score,Percent,Attempts,Submitted")
+        appendLine("No.,Student,Status,Score,Max score,Percent,Submitted")
         rows.sortedBy { (it[0] as String).lowercase() }.forEachIndexed { i, r ->
             appendLine((listOf(i + 1) + r).joinToString(",") { cell(it) })
         }
@@ -263,17 +270,13 @@ private fun scoresCsv(latest: List<QuizAttempt>, byStudent: Map<String, List<Qui
 }
 
 @Composable
-private fun ResultRow(name: String, a: QuizAttempt, attempts: Int) {
+private fun ResultRow(name: String, a: QuizAttempt) {
     Row(Modifier.fillMaxWidth().padding(vertical = Spacing.sm), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(
-                listOfNotNull(
-                    a.submittedAt?.let(::submittedLabel),
-                    if (attempts > 1) "Attempt ${a.attemptNumber} of $attempts" else null,
-                ).joinToString(" · "),
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            a.submittedAt?.let(::submittedLabel)?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
         if (a.late) {
             StatusChip("Late", Tone.ATTENTION)
@@ -283,6 +286,31 @@ private fun ResultRow(name: String, a: QuizAttempt, attempts: Int) {
     }
 }
 
-private fun submittedLabel(iso: String): String? = runCatching {
+/** When the quiz opens and closes, with its current state and an Edit button. */
+@Composable
+private fun ScheduleCard(vm: ProfessorViewModel, q: com.forensim.app.core.model.Quiz) {
+    var editing by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+    val window = q.window()
+    SectionHeader("Schedule", trailing = {
+        com.forensim.app.core.designsystem.TextButton(onClick = { editing = true }) { Text("Edit") }
+    })
+    ForensimCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Opens: " + (q.opensAt?.let(::formatQuizTime) ?: "Once published"), style = MaterialTheme.typography.bodyMedium)
+                Text("Closes: " + (q.closesAt?.let(::formatQuizTime) ?: "No deadline"), style = MaterialTheme.typography.bodyMedium)
+            }
+            StatusChip(
+                when (window) { QuizWindow.OPEN -> "Open"; QuizWindow.NOT_YET_OPEN -> "Scheduled"; QuizWindow.CLOSED -> "Closed" },
+                when (window) { QuizWindow.OPEN -> Tone.SUCCESS; QuizWindow.NOT_YET_OPEN -> Tone.PRIMARY; QuizWindow.CLOSED -> Tone.NEUTRAL },
+            )
+        }
+    }
+    if (editing) EditScheduleDialog(q.opensAt, q.closesAt, onDismiss = { editing = false }) { from, until ->
+        vm.setQuizSchedule(q, from, until) { editing = false }
+    }
+}
+
+internal fun submittedLabel(iso: String): String? = runCatching {
     OffsetDateTime.parse(iso).atZoneSameInstant(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("MMM d, h:mm a"))
 }.getOrNull()

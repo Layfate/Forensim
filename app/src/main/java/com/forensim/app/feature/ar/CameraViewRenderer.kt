@@ -117,24 +117,8 @@ class CameraViewRenderer(type: EvidenceType, assets: AssetManager, private val f
      * forward); the screen shows the image turned upright, and OpenGL has y up and z backward.
      */
     private fun updateFromMarker(det: MarkerDetection, dt: Float) {
-        val rot = Math.floorMod(det.rotationDegrees, 360)
-        // D: sensor camera -> upright screen camera (turn about the viewing axis).
-        val dm = when (rot) {
-            90 -> floatArrayOf(0f, -1f, 0f, 1f, 0f, 0f, 0f, 0f, 1f)
-            180 -> floatArrayOf(-1f, 0f, 0f, 0f, -1f, 0f, 0f, 0f, 1f)
-            270 -> floatArrayOf(0f, 1f, 0f, -1f, 0f, 0f, 0f, 0f, 1f)
-            else -> floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)
-        }
-        // G = diag(1, -1, -1): OpenCV camera -> OpenGL camera. A: model (y up, z front) -> marker
-        // (x right, y up the sheet, z out of the sheet): columns x, z_marker, -y_marker.
-        val a = floatArrayOf(1f, 0f, 0f, 0f, 0f, -1f, 0f, 1f, 0f)
-        val gd = mul3(floatArrayOf(1f, 0f, 0f, 0f, -1f, 0f, 0f, 0f, -1f), dm)
-        val rm = mul3(mul3(gd, det.rotation), a)
-        val t = det.translation
-        val tm = FloatArray(3) { i -> gd[i * 3] * t[0] + gd[i * 3 + 1] * t[1] + gd[i * 3 + 2] * t[2] }
-        Matrix.setIdentityM(markerTarget, 0)
-        for (row in 0..2) for (col in 0..2) markerTarget[col * 4 + row] = rm[row * 3 + col]
-        markerTarget[12] = tm[0]; markerTarget[13] = tm[1]; markerTarget[14] = tm[2]
+        // A: model (y up, z front) -> marker (x right, y up the sheet, z out of the sheet).
+        CvPose.toGl(det, markerTarget, objectToCv = floatArrayOf(1f, 0f, 0f, 0f, 0f, -1f, 0f, 1f, 0f))
 
         if (!markerSeen) {
             markerSeen = true
@@ -148,39 +132,11 @@ class CameraViewRenderer(type: EvidenceType, assets: AssetManager, private val f
 
         Matrix.setIdentityM(view, 0)
         setEye(Vec3(0f, 0f, 0f), Vec3(0f, 0f, -1f))
-        setMarkerProjection(det, rot)
+        CvPose.projection(det, viewWidth, viewHeight, NEAR, FAR, projection)
         // Light from above the marker, a little towards the student.
         roomLight = Vec3(markerSmooth[12] + markerSmooth[4] + markerSmooth[8] * 0.3f,
             markerSmooth[13] + markerSmooth[5] + markerSmooth[9] * 0.3f,
             markerSmooth[14] + markerSmooth[6] + markerSmooth[10] * 0.3f)
-    }
-
-    /**
-     * Projection from the camera's real lens numbers, cropped exactly like the camera image on
-     * screen ([CameraFeed] fills the view the same way), so the specimen lines up with the marker.
-     */
-    private fun setMarkerProjection(det: MarkerDetection, rot: Int) {
-        val turned = rot == 90 || rot == 270
-        val w = (if (turned) det.imageHeight else det.imageWidth).toFloat()
-        val h = (if (turned) det.imageWidth else det.imageHeight).toFloat()
-        val (fx, fy, cx, cy) = when (rot) {
-            90 -> listOf(det.fy, det.fx, det.imageHeight - det.cy, det.cx)
-            180 -> listOf(det.fx, det.fy, det.imageWidth - det.cx, det.imageHeight - det.cy)
-            270 -> listOf(det.fy, det.fx, det.cy, det.imageWidth - det.cx)
-            else -> listOf(det.fx, det.fy, det.cx, det.cy)
-        }
-        val bufAspect = w / h
-        val viewAspect = viewWidth.toFloat() / viewHeight.coerceAtLeast(1)
-        val sx = if (viewAspect < bufAspect) viewAspect / bufAspect else 1f
-        val sy = if (viewAspect < bufAspect) 1f else bufAspect / viewAspect
-        java.util.Arrays.fill(projection, 0f)
-        projection[0] = 2f * fx / (w * sx)
-        projection[5] = 2f * fy / (h * sy)
-        projection[8] = (w - 2f * cx) / (w * sx)
-        projection[9] = (2f * cy - h) / (h * sy)
-        projection[10] = -(FAR + NEAR) / (FAR - NEAR)
-        projection[11] = -1f
-        projection[14] = -2f * FAR * NEAR / (FAR - NEAR)
     }
 
     private fun updateFromSensor() {
@@ -230,11 +186,5 @@ class CameraViewRenderer(type: EvidenceType, assets: AssetManager, private val f
         Matrix.translateM(base, 0, a.x, a.y, a.z)
         // On the table it stands on the real surface; in the air it gets a small stand.
         drawSpecimen(base, pedestal = !onTable)
-    }
-
-    /** 3x3 row-major product a * b. */
-    private fun mul3(a: FloatArray, b: FloatArray) = FloatArray(9) { i ->
-        val row = i / 3; val col = i % 3
-        a[row * 3] * b[col] + a[row * 3 + 1] * b[3 + col] + a[row * 3 + 2] * b[6 + col]
     }
 }

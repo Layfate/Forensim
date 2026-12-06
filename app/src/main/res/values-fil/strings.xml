@@ -51,6 +51,8 @@
     <string name="graded_work">Mga gawaing may marka</string>
     <string name="attempts_left">%1$d sa %2$d na pagsubok ang natitira</string>
     <string name="unlimited_attempts">Walang limitasyong pagsubok</string>
+    <string name="quiz_open_now">Bukas na</string>
+    <string name="quiz_upcoming">Paparating</string>
     <string name="in_progress">Ginagawa pa</string>
     <string name="due">Dapat ipasa</string>
     <string name="your_progress">Ang iyong progreso</string>
@@ -248,6 +250,12 @@
     <string name="create_an_account">Gumawa ng account</string>
     <string name="new_accounts_note">Estudyante ang lahat ng bagong account. Inaaprubahan ng administrator ang mga propesor.</string>
     <string name="training_disclaimer">Ang ForenSim ay isang training simulation, hindi isang validated na kasangkapan sa imbestigasyon.</string>
+    <string name="email_placeholder">pangalan@halimbawa.com</string>
+    <string name="password_placeholder">Ilagay ang iyong password</string>
+    <string name="new_password_placeholder">Gumawa ng password</string>
+    <string name="full_name_placeholder">Ilagay ang buong pangalan mo</string>
+    <string name="password_requirements">Mga kailangan sa password</string>
+    <string name="password_strength_value">Lakas: %1$s</string>
     <string name="reset_your_password">I-reset ang iyong password</string>
     <string name="reset_body">Ie-email namin sa iyo ang link para pumili ng bagong password.</string>
     <string name="password_strength">Lakas ng password</string>
@@ -352,6 +360,7 @@
     <string name="subject_n">Subject %1$d</string>
     <string name="done_of">%1$d/%2$d tapos</string>
     <string name="no_lessons_unlocked">Wala pang naka-unlock na aralin</string>
+    <string name="none_unlocked_yet">Wala pang bukas</string>
     <string name="terms_of_use">Terms of Use</string>
     <string name="privacy_policy">Privacy Policy</string>
     <string name="consent_sign_in">Sa pag-sign in, sumasang-ayon ka sa aming %1$s at %2$s.</string>
@@ -493,4 +502,10 @@
     <string name="ex_paracelsus_a">Paracelsus</string>
     <string name="ex_paracelsus_hint">Ama ng toxicology: \"ang dosis ang gumagawa ng lason\"</string>
     <string name="ex_paracelsus_fact">Itinuro ni Paracelsus (1493 hanggang 1541) na anumang sangkap ay maaaring maging lason kapag sapat ang taas ng dosis.</string>
+    <string name="offline_title">Offline ka</string>
+    <string name="offline_opens_when_online">Kusa itong magbubukas kapag online ka na ulit.</string>
+    <string name="offline_banner">Offline ka. Gumagana pa rin ang mga naka-save na aralin, ang practice sa 3D lab at ang AR. Kailangan ng internet sa mga quiz, graded na kaso, class chat at tutor.</string>
+    <string name="offline_quiz">Kailangan ng internet sa mga quiz para ma-save at ma-grade nang tama sa oras ang mga sagot mo. Gumagana pa rin offline ang mga naka-save na aralin, ang practice sa 3D lab at ang AR.</string>
+    <string name="offline_chat">Kailangan ng internet sa class chat para makapagpadala at makabasa ng mensahe. Gumagana pa rin offline ang mga naka-save na aralin, ang practice sa 3D lab at ang AR.</string>
+    <string name="offline_tutor">Kailangan ng internet para makasagot ang AI tutor. Gumagana pa rin offline ang mga naka-save na aralin, ang practice sa 3D lab at ang AR.</string>
 </resources>

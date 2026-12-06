@@ -37,20 +37,20 @@ import com.forensim.app.core.designsystem.TextButton
 import kotlinx.coroutines.flow.first
 
 /**
- * Colors a professor can give a class. Each has a soft light-mode tint and a deep dark-mode tint,
- * both quiet enough for the theme's normal text colors to stay readable on top.
+ * Colors a professor can give a class. Cards and the class page show it as a banner gradient
+ * ([bannerColors]); [light] and [accent] are the older soft tint and dark-mode accent.
  */
-enum class ClassColor(val label: String, val light: Color?, val dark: Color?) {
+enum class ClassColor(val label: String, val light: Color?, val accent: Color?) {
     DEFAULT("Default", null, null),
-    RED("Red", Color(0xFFF9DADA), Color(0xFF4A2326)),
-    ORANGE("Orange", Color(0xFFFBE3CF), Color(0xFF4A3020)),
-    YELLOW("Yellow", Color(0xFFF7EDC4), Color(0xFF443B1C)),
-    GREEN("Green", Color(0xFFD9EFD9), Color(0xFF233D27)),
-    TEAL("Teal", Color(0xFFD2EEEA), Color(0xFF1E3D3A)),
-    BLUE("Blue", Color(0xFFDAE6F8), Color(0xFF22324A)),
-    PURPLE("Purple", Color(0xFFE6DDF6), Color(0xFF34284A)),
-    PINK("Pink", Color(0xFFF6DCEB), Color(0xFF47263A)),
-    GRAY("Gray", Color(0xFFE6E6E6), Color(0xFF333333));
+    RED("Red", Color(0xFFF9DADA), Color(0xFFF87171)),
+    ORANGE("Orange", Color(0xFFFBE3CF), Color(0xFFFB923C)),
+    YELLOW("Yellow", Color(0xFFF7EDC4), Color(0xFFFACC15)),
+    GREEN("Green", Color(0xFFD9EFD9), Color(0xFF4ADE80)),
+    TEAL("Teal", Color(0xFFD2EEEA), Color(0xFF2DD4BF)),
+    BLUE("Blue", Color(0xFFDAE6F8), Color(0xFF60A5FA)),
+    PURPLE("Purple", Color(0xFFE6DDF6), Color(0xFFA78BFA)),
+    PINK("Pink", Color(0xFFF6DCEB), Color(0xFFF472B6)),
+    GRAY("Gray", Color(0xFFE6E6E6), Color(0xFFA1A1AA));
 
     /** Value stored in classes.color (null for DEFAULT). */
     val key: String? get() = if (this == DEFAULT) null else name.lowercase()
@@ -58,26 +58,6 @@ enum class ClassColor(val label: String, val light: Color?, val dark: Color?) {
     companion object {
         fun from(key: String?): ClassColor = entries.firstOrNull { it.key != null && it.key == key } ?: DEFAULT
     }
-}
-
-/** The tint a card should use for [color]; DEFAULT falls back to the theme's subject tint. */
-@Composable
-fun classTint(color: ClassColor): Color {
-    val cs = MaterialTheme.colorScheme
-    val dark = cs.surface.luminance() < 0.5f
-    return (if (dark) color.dark else color.light) ?: cs.primaryContainer.copy(alpha = 0.55f)
-}
-
-/**
- * A slightly deeper shade of a card [tint] for the pieces inside it (icon tile, class code box),
- * so they belong to the card's colour instead of sitting on it as grey patches.
- */
-@Composable
-fun classInnerTint(tint: Color): Color {
-    val cs = MaterialTheme.colorScheme
-    val dark = cs.surface.luminance() < 0.5f
-    val solid = tint.compositeOver(cs.surfaceContainer)
-    return lerp(solid, if (dark) Color.White else Color.Black, if (dark) 0.08f else 0.07f)
 }
 
 private val Context.classColorStore by preferencesDataStore(name = "class_colors")
@@ -107,20 +87,21 @@ fun ClassColorDialog(current: ClassColor, onPick: (ClassColor) -> Unit, onDismis
         title = { Text("Class color") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                Text("Tints this class's card and header for you and your students.", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+                Text("Colors this class's banner on the cards and class page, for you and your students.", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
                 ClassColor.entries.chunked(5).forEach { row ->
                     Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
                         row.forEach { c ->
                             val picked = c == current
+                            val banner = bannerColors(c)
                             Box(
                                 Modifier.size(44.dp).clip(CircleShape)
-                                    .background(classTint(c))
-                                    .border(if (picked) 3.dp else 1.dp, if (picked) cs.primary else cs.outlineVariant, CircleShape)
+                                    .background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(banner.light, banner.deep)))
+                                    .border(if (picked) 3.dp else 1.dp, if (picked) cs.onSurface else cs.outlineVariant, CircleShape)
                                     .clickable(role = Role.RadioButton) { onPick(c) }
                                     .semantics { contentDescription = c.label; selected = picked },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                if (picked) Icon(Icons.Outlined.Check, contentDescription = null, tint = cs.onSurface, modifier = Modifier.size(20.dp))
+                                if (picked) Icon(Icons.Outlined.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
                             }
                         }
                     }

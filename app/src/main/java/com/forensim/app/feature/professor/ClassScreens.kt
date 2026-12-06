@@ -1,5 +1,6 @@
 package com.forensim.app.feature.professor
 
+import com.forensim.app.core.model.scheduleLine
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.outlined.Palette
@@ -167,7 +168,7 @@ internal fun ProfessorClassCard(k: CourseClass, d: TeachingData, onClick: () -> 
         slug = m?.slug ?: "",
         subjectNumber = m?.position ?: 0,
         title = m?.title ?: k.name,
-        tint = com.forensim.app.feature.classes.classTint(com.forensim.app.feature.classes.ClassColor.from(k.color)),
+        color = com.forensim.app.feature.classes.ClassColor.from(k.color),
         coverPath = k.coverPath,
         // Section (e.g. "CRIM 3A") replaces the "SUBJECT n" line, so no separate subtitle row below.
         label = listOfNotNull(k.name.substringAfter(" · ", "").ifBlank { null }, k.term).joinToString(" · ").ifBlank { null },
@@ -311,6 +312,7 @@ internal fun ProfessorClassDetail(
     openQuiz: (quizId: String) -> Unit,
     openUpload: (String) -> Unit,
     openChat: (classId: String, title: String) -> Unit = { _, _ -> },
+    openStudent: (classId: String, studentId: String) -> Unit = { _, _ -> },
 ) {
     var confirmDelete by remember { mutableStateOf(false) }
     var pickColor by remember { mutableStateOf(false) }
@@ -349,6 +351,8 @@ internal fun ProfessorClassDetail(
     var section by rememberSaveable(classId) { mutableStateOf(com.forensim.app.core.designsystem.ClassSection.LESSONS) }
     val showQuizzes = section == com.forensim.app.core.designsystem.ClassSection.QUIZZES
     val showStudents = section == com.forensim.app.core.designsystem.ClassSection.STUDENTS
+    // Quizzes tab: Graded or Practice (graded first, since those count).
+    var gradedTab by rememberSaveable(classId) { mutableStateOf(true) }
     val context = LocalContext.current
     // Status messages ("... unlocked") clear themselves so they don't push the page down for long.
     androidx.compose.runtime.LaunchedEffect(vm.message) {
@@ -414,11 +418,13 @@ internal fun ProfessorClassDetail(
             val pending = d.pendingOf(k)
             val classQuizzes = d.classQuizzes(k)
             val shared = d.sharedQuizzes(k)
+            val kindQuizzes = classQuizzes.filter { it.isGraded == gradedTab }
+            val kindShared = shared.filter { it.isGraded == gradedTab }
             WorkspaceList(Modifier.padding(inner)) {
                 item("header") {
                     ClassHeaderCard(
                         k = k, slug = m?.slug ?: "", title = m?.title ?: k.name,
-                        tint = com.forensim.app.feature.classes.classTint(classColor),
+                        color = classColor,
                         coverUploading = vm.coverBusy == k.id,
                         subtitle = listOfNotNull(k.name.substringAfter(" · ", "").ifBlank { null }, k.term).joinToString(" · ").ifBlank { null },
                         expanded = headerExpanded, onToggle = { headerExpanded = !headerExpanded },
@@ -494,13 +500,25 @@ internal fun ProfessorClassDetail(
                             Text("New quiz")
                         }
                     })
-                    if (classQuizzes.isEmpty()) {
-                        Text("No quizzes in this class yet. Create one, or unlock a built-in practice quiz below.",
+                    com.forensim.app.core.designsystem.QuizKindTabs(
+                        graded = gradedTab,
+                        gradedCount = (classQuizzes + shared).count { it.isGraded },
+                        practiceCount = (classQuizzes + shared).count { !it.isGraded },
+                        onSelect = { gradedTab = it },
+                        modifier = Modifier.padding(bottom = Spacing.sm),
+                    )
+                    if (kindQuizzes.isEmpty()) {
+                        Text(
+                            when {
+                                gradedTab -> "No graded quizzes in this class yet. Tap New quiz to create one; new quizzes are graded unless you choose Practice."
+                                kindShared.isNotEmpty() -> "No practice quizzes of your own yet. You can unlock the built-in ones below."
+                                else -> "No practice quizzes in this class yet. Tap New quiz and choose Practice."
+                            },
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(bottom = Spacing.sm))
                     }
                 }
-                if (showQuizzes) items(classQuizzes, key = { "quiz-" + it.id }) { q ->
+                if (showQuizzes) items(kindQuizzes, key = { "quiz-" + it.id }) { q ->
                     val submissions = d.quizAttempts.filter { it.quizId == q.id && it.status == "submitted" }
                     ForensimCard(modifier = Modifier.padding(bottom = Spacing.xs), onClick = { openQuiz(q.id) },
                         onLongClick = { deletingQuiz = q }, onLongClickLabel = "Delete quiz") {
@@ -509,20 +527,23 @@ internal fun ProfessorClassDetail(
                             Spacer(Modifier.width(Spacing.sm))
                             Column(Modifier.weight(1f)) {
                                 Text(q.title, style = MaterialTheme.typography.bodyLarge)
-                                Text("${if (q.isGraded) "Graded" else "Practice"} · ${submissions.map { it.studentId }.distinct().size} submitted · avg ${avgPct(submissions.map { it.score to it.maxScore })}",
+                                Text("${submissions.map { it.studentId }.distinct().size} submitted · avg ${avgPct(submissions.map { it.score to it.maxScore })}",
                                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                q.scheduleLine()?.let {
+                                    Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
                             }
                             Switch(checked = q.published, onCheckedChange = { vm.setQuizPublished(q, it) },
                                 modifier = Modifier.semantics { contentDescription = "Quiz open to students" })
                         }
                     }
                 }
-                if (showQuizzes && shared.isNotEmpty()) {
+                if (showQuizzes && kindShared.isNotEmpty()) {
                     item("shared-header") {
                         Text("Built-in quizzes for this subject", style = MaterialTheme.typography.titleSmall,
                             modifier = Modifier.padding(top = Spacing.sm, bottom = Spacing.xs))
                     }
-                    items(shared, key = { "shared-" + it.id }) { q ->
+                    items(kindShared, key = { "shared-" + it.id }) { q ->
                         val open = d.isQuizUnlocked(k, q)
                         ForensimCard(modifier = Modifier.padding(bottom = Spacing.xs),
                             contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = Spacing.md, vertical = Spacing.sm),
@@ -531,7 +552,7 @@ internal fun ProfessorClassDetail(
                                 LockBadge(open)
                                 Column(Modifier.weight(1f)) {
                                     Text(q.title, style = MaterialTheme.typography.bodyLarge)
-                                    Text(if (q.isGraded) "Graded" else "Practice", style = MaterialTheme.typography.labelSmall,
+                                    Text(if (open) "Unlocked for students" else "Locked", style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                                 Switch(checked = open, onCheckedChange = { vm.setQuizUnlocked(k, q, it) },
@@ -540,7 +561,7 @@ internal fun ProfessorClassDetail(
                         }
                     }
                 }
-                if (showQuizzes && (classQuizzes.isNotEmpty() || shared.isNotEmpty())) item("quiz-hint") {
+                if (showQuizzes && (kindQuizzes.isNotEmpty() || kindShared.isNotEmpty())) item("quiz-hint") {
                     Text("Press and hold a quiz to delete it.", style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = Spacing.xs))
                 }
@@ -590,7 +611,12 @@ internal fun ProfessorClassDetail(
                         }
                     }
                 }
-                    item("students-header") { SectionHeader("Students (${roster.size})") }
+                    item("students-header") {
+                        SectionHeader("Students (${roster.size})")
+                        if (roster.isNotEmpty()) Text("Tap a student to see their performance and download it as CSV.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = Spacing.sm))
+                    }
                     if (roster.isEmpty()) item("no-students") {
                         Text("No students yet. Share the class code above.", style = MaterialTheme.typography.bodyMedium)
                     }
@@ -603,7 +629,9 @@ internal fun ProfessorClassDetail(
                                 val done = d.progress.count { it.studentId == e.studentId && it.lessonId in lessonIds }
                                 val graded = d.quizAttempts.filter { it.studentId == e.studentId && it.status == "submitted" && it.quizId in quizIds }
                                 Row(Modifier.fillMaxWidth().padding(vertical = Spacing.xs), verticalAlignment = Alignment.CenterVertically) {
-                                    Column(Modifier.weight(1f)) {
+                                    // Tap a student to see their performance in this class (and download it).
+                                    Column(Modifier.weight(1f).clickable(onClickLabel = "View performance") { openStudent(k.id, e.studentId) }
+                                        .padding(vertical = Spacing.xs)) {
                                         Text(d.name(e.studentId), style = MaterialTheme.typography.bodyLarge)
                                         Text("$done/$unlocked lessons done · Quiz avg ${avgPct(graded.map { it.score to it.maxScore }).replace("-", "\u2014")}",
                                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -669,8 +697,9 @@ internal fun ProfessorClassDetail(
 }
 
 /**
- * Class header on the class page. Collapsed (default): one compact row with the subject, section
- * and code. Expanded: the big code with copy/share, the "Anyone can join" switch and a share button.
+ * Class header on the class page: the class's banner (its colour, or the cover photo) with the
+ * section, status and subject; tapping it shows the big code with copy/share, the "Anyone can
+ * join" switch and a share button.
  */
 @Composable
 private fun ClassHeaderCard(
@@ -682,42 +711,37 @@ private fun ClassHeaderCard(
     onToggle: () -> Unit,
     onAnyoneCanJoin: (Boolean) -> Unit,
     onShare: () -> Unit,
-    tint: androidx.compose.ui.graphics.Color,
+    color: com.forensim.app.feature.classes.ClassColor,
     coverUploading: Boolean = false,
 ) {
+    val white = androidx.compose.ui.graphics.Color.White
     ForensimCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
-      Column(Modifier.fillMaxWidth().background(tint)) {
-        // The cover photo (or the class tint) is the frame behind the subject and the code.
-        Box(contentAlignment = Alignment.Center) {
-          com.forensim.app.feature.classes.ClassCardBackground(k.coverPath, tint) { colors ->
-            Row(
-                Modifier.fillMaxWidth().clickable(onClickLabel = if (expanded) "Hide class settings" else "Show class settings", onClick = onToggle)
-                    .padding(start = Spacing.md, end = Spacing.md, top = Spacing.md, bottom = if (expanded) Spacing.sm else Spacing.md),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(Spacing.md),
-            ) {
-                IconTile(moduleIcon(slug), size = 48.dp, container = colors.inner, content = colors.content)
+      Column(Modifier.fillMaxWidth()) {
+        com.forensim.app.feature.classes.ClassBanner(color, patternKey = k.joinCode, coverPath = k.coverPath, height = 140.dp,
+            modifier = Modifier.clickable(onClickLabel = if (expanded) "Hide class settings" else "Show class settings", onClick = onToggle)) {
+            Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                subtitle?.let { com.forensim.app.feature.classes.BannerTag(it) }
+                Spacer(Modifier.weight(1f))
+                com.forensim.app.feature.classes.BannerPill(if (k.requireApproval) "Approval" else "Open",
+                    if (k.requireApproval) Tone.NEUTRAL else Tone.SUCCESS)
+            }
+            Row(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = Spacing.md, end = Spacing.sm, bottom = 12.dp),
+                verticalAlignment = Alignment.Bottom) {
                 Column(Modifier.weight(1f)) {
-                    Text(title, style = MaterialTheme.typography.titleMedium, color = colors.content, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(
-                        listOfNotNull(subtitle, if (expanded) null else "Code ${k.joinCode}").joinToString(" · "),
-                        style = MaterialTheme.typography.bodySmall, color = colors.variant, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
+                    Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                        color = white, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (!expanded) Text("Code ${k.joinCode}", style = MaterialTheme.typography.bodySmall, color = white.copy(alpha = 0.85f), maxLines = 1)
                 }
-                StatusChip(if (k.requireApproval) "Approval" else "Open", if (k.requireApproval) Tone.NEUTRAL else Tone.SUCCESS)
-                Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, contentDescription = null, tint = colors.variant)
+                Icon(moduleIcon(slug), contentDescription = null, tint = white.copy(alpha = 0.22f), modifier = Modifier.size(40.dp))
+                Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, contentDescription = null, tint = white)
             }
-            androidx.compose.animation.AnimatedVisibility(visible = expanded) {
-                Box(Modifier.fillMaxWidth().padding(start = Spacing.md, end = Spacing.md, bottom = Spacing.md)) {
-                    ClassCodeRow(k.joinCode, large = true, container = colors.inner, contentColor = colors.content, labelColor = colors.variant)
-                }
-            }
-          }
-          if (coverUploading) androidx.compose.material3.CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 3.dp)
+            if (coverUploading) androidx.compose.material3.CircularProgressIndicator(Modifier.align(Alignment.Center).size(28.dp),
+                strokeWidth = 3.dp, color = white)
         }
-        // Settings stay on the plain tint so the switch and button read normally.
         androidx.compose.animation.AnimatedVisibility(visible = expanded) {
-            Column(Modifier.fillMaxWidth().padding(start = Spacing.md, end = Spacing.md, top = Spacing.sm, bottom = Spacing.md)) {
+            Column(Modifier.fillMaxWidth().padding(start = Spacing.md, end = Spacing.md, top = Spacing.md, bottom = Spacing.md)) {
+                ClassCodeRow(k.joinCode, large = true)
+                Spacer(Modifier.height(Spacing.sm))
                 com.forensim.app.feature.settings.SettingSwitch(
                     "Anyone can join",
                     if (k.requireApproval) "Off: students who enter the code wait for your approval"

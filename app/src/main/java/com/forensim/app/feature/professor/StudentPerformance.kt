@@ -1,0 +1,360 @@
+package com.forensim.app.feature.professor
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.forensim.app.core.designsystem.Banner
+import com.forensim.app.core.designsystem.DashboardStats
+import com.forensim.app.core.designsystem.ForensimCard
+import com.forensim.app.core.designsystem.ForensimTheme
+import com.forensim.app.core.designsystem.IconButton
+import com.forensim.app.core.designsystem.Load
+import com.forensim.app.core.designsystem.LoadContent
+import com.forensim.app.core.designsystem.ScreenScaffold
+import com.forensim.app.core.designsystem.SectionHeader
+import com.forensim.app.core.designsystem.Spacing
+import com.forensim.app.core.designsystem.StatusChip
+import com.forensim.app.core.designsystem.Tone
+import com.forensim.app.core.designsystem.WorkspaceList
+import com.forensim.app.core.designsystem.outOf
+import com.forensim.app.core.model.CourseClass
+import com.forensim.app.core.model.Lesson
+import com.forensim.app.core.model.Quiz
+import com.forensim.app.core.model.QuizWindow
+import com.forensim.app.core.model.SimulationAttempt
+import com.forensim.app.core.model.window
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+// ----------------------------------------------------------------------------- data
+
+internal enum class QuizStatus(val label: String) {
+    SUBMITTED("Submitted"), LATE("Submitted late"), IN_PROGRESS("In progress"), NOT_TAKEN("Not taken"), MISSED("Missed")
+}
+
+/** One quiz for one student. Graded: their single attempt. Practice: their best score of [attempts]. */
+internal data class StudentQuizResult(
+    val quiz: Quiz, val status: QuizStatus, val score: Double?, val maxScore: Double?, val attempts: Int, val submittedAt: String?,
+)
+
+internal data class StudentLessonResult(val lesson: Lesson, val completedAt: String?)
+
+/** Everything the professor sees about one student in one class. */
+internal data class StudentReportCard(
+    val studentId: String,
+    val name: String,
+    val email: String?,
+    val studentNumber: String?,
+    val classLabel: String,
+    val joinedAt: String?,
+    val lessons: List<StudentLessonResult>,
+    val graded: List<StudentQuizResult>,
+    val practice: List<StudentQuizResult>,
+    /** Scored 3D cases. Cases aren't tied to a class, so these are from all of the student's classes. */
+    val cases: List<SimulationAttempt>,
+) {
+    val lessonsDone get() = lessons.count { it.completedAt != null }
+    val gradedTaken get() = graded.filter { it.score != null }
+    val gradedAverage: String get() = avgPct(gradedTaken.map { it.score to it.maxScore })
+    val practiceAverage: String get() = avgPct(practice.filter { it.score != null }.map { it.score to it.maxScore })
+    val caseAverage: String get() = avgPct(cases.map { it.score to it.maxScore })
+}
+
+/** Quizzes this class's students can see: the class's own, plus built-in ones the professor unlocked. */
+internal fun TeachingData.quizzesFor(k: CourseClass): List<Quiz> =
+    classQuizzes(k) + sharedQuizzes(k).filter { isQuizUnlocked(k, it) }
+
+internal fun studentReportCard(d: TeachingData, k: CourseClass, studentId: String, now: Instant = Instant.now()): StudentReportCard {
+    val profile = d.profiles[studentId]
+    val done = d.progress.filter { it.studentId == studentId }.associate { it.lessonId to it.completedAt }
+    val lessons = d.lessonsOf(k).filter { d.isUnlocked(k, it) }.map { StudentLessonResult(it, done[it.id]) }
+    val attempts = d.quizAttempts.filter { it.studentId == studentId }
+    fun result(q: Quiz): StudentQuizResult {
+        val mine = attempts.filter { it.quizId == q.id }
+        val submitted = mine.filter { it.status == "submitted" }
+        val pick = if (q.isGraded) submitted.maxByOrNull { it.submittedAt ?: "" }
+                   else submitted.filter { it.score != null }.maxByOrNull { it.score!! / (it.maxScore?.takeIf { m -> m > 0 } ?: 1.0) }
+                        ?: submitted.firstOrNull()
+        val status = when {
+            pick != null -> if (pick.late) QuizStatus.LATE else QuizStatus.SUBMITTED
+            mine.any { it.status == "in_progress" } -> QuizStatus.IN_PROGRESS
+            q.window(now) == QuizWindow.CLOSED -> QuizStatus.MISSED
+            else -> QuizStatus.NOT_TAKEN
+        }
+        return StudentQuizResult(q, status, pick?.score, pick?.maxScore, submitted.size, pick?.submittedAt)
+    }
+    val quizzes = d.quizzesFor(k).map(::result)
+    return StudentReportCard(
+        studentId = studentId,
+        name = d.name(studentId),
+        email = profile?.email,
+        studentNumber = profile?.studentId?.ifBlank { null },
+        classLabel = listOfNotNull(d.moduleOf(k)?.title, k.name.substringAfter(" · ", "").ifBlank { null }, k.term).joinToString(" · "),
+        joinedAt = d.roster[k.id].orEmpty().firstOrNull { it.studentId == studentId }?.enrolledAt,
+        lessons = lessons,
+        graded = quizzes.filter { it.quiz.isGraded },
+        practice = quizzes.filter { !it.quiz.isGraded },
+        cases = d.simAttempts.filter { it.studentId == studentId && it.status == "scored" }.sortedByDescending { it.submittedAt ?: "" },
+    )
+}
+
+private fun when_(iso: String?, pattern: String): String? = iso?.let {
+    runCatching { OffsetDateTime.parse(it).atZoneSameInstant(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern(pattern)) }.getOrNull()
+}
+private fun dateTime(iso: String?) = when_(iso, "MMM d, yyyy h:mm a")
+private fun dateOnly(iso: String?) = when_(iso, "MMM d, yyyy")
+
+private fun caseLabel(a: SimulationAttempt) = if (a.mode == "assessment") "Graded case" else "Practice case"
+
+// ----------------------------------------------------------------------------- CSV
+
+private fun cell(v: Any?): String {
+    val s = v?.toString() ?: ""
+    return if (s.any { it == ',' || it == '"' || it == '\n' }) "\"" + s.replace("\"", "\"\"") + "\"" else s
+}
+private fun num(d: Double?) = d?.let { if (it % 1.0 == 0.0) it.toLong().toString() else "%.2f".format(java.util.Locale.US, it) } ?: ""
+private fun percent(score: Double?, max: Double?) =
+    if (score != null && max != null && max > 0) "%.1f%%".format(java.util.Locale.US, score / max * 100) else ""
+
+/**
+ * One student's record as a CSV (opens in Excel / Google Sheets): a short summary at the top, then
+ * one row per graded quiz, practice quiz, lesson and 3D case.
+ */
+internal fun studentCsv(r: StudentReportCard, exportedAt: Instant = Instant.now()): String = buildString {
+    fun row(vararg v: Any?) = appendLine(v.joinToString(",") { cell(it) })
+    row("Student", r.name)
+    r.studentNumber?.let { row("Student ID", it) }
+    r.email?.let { row("Email", it) }
+    row("Class", r.classLabel)
+    dateOnly(r.joinedAt)?.let { row("Joined", it) }
+    row("Lessons completed", "${r.lessonsDone}/${r.lessons.size}")
+    row("Graded quizzes taken", "${r.gradedTaken.size}/${r.graded.size}")
+    row("Graded quiz average", r.gradedAverage.replace("-", ""))
+    row("Practice quiz average", r.practiceAverage.replace("-", ""))
+    row("3D case average (all classes)", r.caseAverage.replace("-", ""))
+    row("Exported", exportedAt.atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("MMM d, yyyy h:mm a")))
+    appendLine()
+    row("Category", "Item", "Status", "Score", "Max score", "Percent", "Attempts", "Date")
+    r.graded.forEach { q ->
+        row("Graded quiz", q.quiz.title, q.status.label, num(q.score), num(q.maxScore), percent(q.score, q.maxScore), q.attempts, dateTime(q.submittedAt) ?: "")
+    }
+    r.practice.forEach { q ->
+        row("Practice quiz", q.quiz.title, if (q.attempts > 1) "Best of ${q.attempts}" else q.status.label,
+            num(q.score), num(q.maxScore), percent(q.score, q.maxScore), q.attempts, dateTime(q.submittedAt) ?: "")
+    }
+    r.lessons.forEach { l ->
+        row("Lesson", "${l.lesson.position}. ${l.lesson.title}", if (l.completedAt != null) "Completed" else "Not completed", "", "", "", "", dateTime(l.completedAt) ?: "")
+    }
+    r.cases.forEach { a ->
+        row("3D case", caseLabel(a), "Scored", num(a.score), num(a.maxScore), percent(a.score, a.maxScore), "", dateTime(a.submittedAt) ?: "")
+    }
+}
+
+// ----------------------------------------------------------------------------- screen
+
+/** A student's performance in one class, opened from the class roster. Download saves it as CSV. */
+@Composable
+internal fun StudentPerformanceScreen(
+    vm: ProfessorViewModel,
+    classId: String,
+    studentId: String,
+    onBack: () -> Unit,
+    openQuiz: (String) -> Unit,
+) {
+    val data = (vm.state as? Load.Ready)?.data
+    val k = data?.classById(classId)
+    val card = remember(data, classId, studentId) { if (data != null && k != null) studentReportCard(data, k, studentId) else null }
+    val context = LocalContext.current
+    LaunchedEffect(vm.message) { if (vm.message != null) { kotlinx.coroutines.delay(3000); vm.message = null } }
+    val save = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/csv"),
+    ) { uri ->
+        if (uri == null || card == null) return@rememberLauncherForActivityResult
+        vm.message = runCatching {
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                // Byte-order mark so Excel reads accented names correctly.
+                out.write(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()))
+                out.write(studentCsv(card).toByteArray(Charsets.UTF_8))
+            } ?: error("no stream")
+            "Performance downloaded."
+        }.getOrElse { "Couldn't save the file. Try again." }
+    }
+    ScreenScaffold(
+        title = card?.name ?: "Student",
+        onBack = onBack,
+        actions = {
+            if (card != null) IconButton(onClick = {
+                val safe = "${card.name} - ${card.classLabel}".replace(Regex("[\\\\/:*?\"<>|]"), " ").trim()
+                save.launch("$safe - performance.csv")
+            }) { Icon(Icons.Outlined.Download, contentDescription = "Download performance as CSV") }
+        },
+    ) { inner ->
+        LoadContent(vm.state, vm::load, Modifier.padding(inner)) { _, _ ->
+            if (card == null) {
+                Banner("This student is no longer in this class.", Tone.ATTENTION, modifier = Modifier.padding(Spacing.md))
+                return@LoadContent
+            }
+            WorkspaceList {
+                item("profile") { ProfileCard(card) }
+                vm.message?.let { msg -> item("message") { Banner(msg, Tone.PRIMARY) } }
+                item("stats") {
+                    DashboardStats(
+                        "Lessons" to "${card.lessonsDone}/${card.lessons.size}",
+                        "Graded avg" to card.gradedAverage.replace("-", "—"),
+                        "Practice avg" to card.practiceAverage.replace("-", "—"),
+                    )
+                }
+
+                item("graded-h") { SectionHeader("Graded quizzes (${card.gradedTaken.size}/${card.graded.size} taken)") }
+                item("graded") {
+                    RowsCard(card.graded, empty = "No graded quizzes in this class yet.") { q ->
+                        QuizRow(q, practice = false, onClick = { openQuiz(q.quiz.id) })
+                    }
+                }
+
+                item("practice-h") { SectionHeader("Practice quizzes (${card.practice.size})") }
+                item("practice") {
+                    RowsCard(card.practice, empty = "No practice quizzes open in this class.") { q ->
+                        QuizRow(q, practice = true, onClick = { openQuiz(q.quiz.id) })
+                    }
+                }
+
+                item("lessons-h") { SectionHeader("Lessons (${card.lessonsDone}/${card.lessons.size} done)") }
+                item("lessons") {
+                    RowsCard(card.lessons, empty = "No lessons unlocked yet.") { l -> LessonRow(l) }
+                }
+
+                item("cases-h") {
+                    SectionHeader("3D cases (${card.cases.size})")
+                    Text("Scored cases from all of this student's classes.", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = Spacing.xs))
+                }
+                item("cases") {
+                    RowsCard(card.cases, empty = "No scored 3D cases yet.") { a -> CaseRow(a) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProfileCard(c: StudentReportCard) {
+    val cs = MaterialTheme.colorScheme
+    ForensimCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(52.dp).background(cs.surfaceContainerHighest, CircleShape), contentAlignment = Alignment.Center) {
+                Text(c.name.split(" ").filter { it.isNotBlank() }.take(2).joinToString("") { it.take(1).uppercase() },
+                    style = MaterialTheme.typography.titleMedium, color = cs.onSurface)
+            }
+            Spacer(Modifier.width(Spacing.md))
+            Column(Modifier.weight(1f)) {
+                Text(c.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() },
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                listOfNotNull(c.studentNumber?.let { "ID $it" }, c.email).joinToString(" · ").ifBlank { null }?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Text(listOfNotNull(c.classLabel, dateOnly(c.joinedAt)?.let { "Joined $it" }).joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+/** A card with one row per item and dividers between, or a plain line when there are none. */
+@Composable
+private fun <T> RowsCard(items: List<T>, empty: String, row: @Composable (T) -> Unit) {
+    if (items.isEmpty()) {
+        Text(empty, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        return
+    }
+    ForensimCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = Spacing.md, vertical = Spacing.xs)) {
+        items.forEachIndexed { i, item ->
+            if (i > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            row(item)
+        }
+    }
+}
+
+@Composable
+private fun QuizRow(q: StudentQuizResult, practice: Boolean, onClick: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = Spacing.sm),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(q.quiz.title, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            val detail = when {
+                q.submittedAt != null && practice && q.attempts > 1 -> "Best of ${q.attempts} attempts · last ${dateTime(q.submittedAt)}"
+                q.submittedAt != null -> dateTime(q.submittedAt)
+                else -> null
+            }
+            Text(listOfNotNull(if (q.score == null || q.status == QuizStatus.LATE) q.status.label else null, detail).joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        }
+        Spacer(Modifier.width(Spacing.sm))
+        when {
+            q.score != null -> Text(q.score.outOf(q.maxScore), style = MaterialTheme.typography.titleSmall)
+            q.status == QuizStatus.MISSED -> StatusChip("Missed", Tone.ERROR)
+            q.status == QuizStatus.IN_PROGRESS -> StatusChip("In progress", Tone.ATTENTION)
+            else -> StatusChip("Not taken", Tone.NEUTRAL)
+        }
+        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null, tint = cs.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun LessonRow(l: StudentLessonResult) {
+    val cs = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().padding(vertical = Spacing.sm), verticalAlignment = Alignment.CenterVertically) {
+        if (l.completedAt != null) Icon(Icons.Filled.CheckCircle, contentDescription = "Completed", tint = ForensimTheme.colors.success, modifier = Modifier.size(20.dp))
+        else Icon(Icons.Outlined.RadioButtonUnchecked, contentDescription = "Not completed", tint = cs.outline, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(Spacing.sm))
+        Column(Modifier.weight(1f)) {
+            Text("${l.lesson.position}. ${l.lesson.title}", style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(dateTime(l.completedAt)?.let { "Completed $it" } ?: "Not completed yet", style = MaterialTheme.typography.bodySmall,
+                color = cs.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun CaseRow(a: SimulationAttempt) {
+    Row(Modifier.fillMaxWidth().padding(vertical = Spacing.sm), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(caseLabel(a), style = MaterialTheme.typography.bodyLarge)
+            dateTime(a.submittedAt)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
+        Text(a.score?.outOf(a.maxScore) ?: "—", style = MaterialTheme.typography.titleSmall)
+    }
+}

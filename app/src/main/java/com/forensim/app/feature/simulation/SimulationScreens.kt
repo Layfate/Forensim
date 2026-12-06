@@ -185,7 +185,7 @@ fun ScenarioListScreen(
             }
             fun gapAbove(section: String) = if (section == firstSection && !fromCache) 0.dp else Spacing.lg
             WorkspaceList(Modifier.padding(padding)) {
-                if (fromCache) item("offline") { OfflineBanner(true) }
+                item("offline") { OfflineBanner(fromCache, vm::load) }
                 if (!professor && home.pending.visibleCount > 0) item("sync") {
                     val n = home.pending.visibleCount
                     Spacer(Modifier.height(if (fromCache) Spacing.sm else 0.dp))
@@ -517,10 +517,15 @@ fun SimulationSessionScreen(scenarioId: String, user: UserAccount, onExit: () ->
     // Unfinished professor cases are saved whenever the student leaves, so they can resume later.
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_STOP) { vm.saveProgress() }
     val leave = { vm.saveProgress(); onExit() }
+    // On the case report, back (the arrow or the phone's back gesture) returns to the 3D scene
+    // instead of leaving the case.
+    val onReport = vm.stage is SimStage.Report
+    val backToScene = { if (!vm.resume()) leave() }
+    androidx.activity.compose.BackHandler(enabled = onReport) { backToScene() }
     when (val s = vm.stage) {
         is SimStage.Playing -> GameScreen(s.game, onFinish = vm::endPlaying, onExit = leave,
             onTrainingFinish = if (vm.source is SimSource.Train) vm::finishTraining else null)
-        else -> ScreenScaffold(title = vm.title, onBack = leave) { padding ->
+        else -> ScreenScaffold(title = vm.title, onBack = if (onReport) backToScene else leave) { padding ->
             Column(Modifier.fillMaxSize().padding(padding)) {
                 when (s) {
                     SimStage.Loading -> LoadingState()
@@ -583,45 +588,58 @@ private fun Briefing(vm: SimulationViewModel, s: SimStage.Briefing) {
 @Composable
 private fun Report(vm: SimulationViewModel, s: SimStage.Report) {
     val game = s.game
-    val custody = game.custody()
     val hud by game.hud.collectAsStateWithLifecycle()
+    // The game loop is paused on this page, so the record only changes when the student returns to the scene.
+    val items = androidx.compose.runtime.remember(game, hud) { game.reportItems() }
+    val custody = androidx.compose.runtime.remember(game, hud) { game.custody() }
+    val facts = androidx.compose.runtime.remember(game, hud) { reportFacts(game.eventLog()) }
+    val reportedAt = androidx.compose.runtime.remember(game) { java.time.Instant.now() }
+    val isCase = vm.source is SimSource.Case
+    val checks = reportChecks(
+        items = items, logSigned = hud.logSigned, mode = game.mode, found = hud.found, total = hud.total,
+        needsConclusion = vm.needsConclusion, isCase = isCase, supportingEvidence = vm.conclusionEvidence.size,
+    )
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(Spacing.md)) {
         ReadableColumn {
-            PageIntro("Case report", description = "Investigator · ${vm.investigatorName}")
-            Banner(
-                buildString {
-                    append(if (hud.logSigned) "Scene log signed. " else "Scene log NOT signed. ")
-                    append("${custody.size} item(s) collected, ${custody.count { it.sealedAt != null }} sealed. ")
-                    append("${game.eventLog().size} actions recorded.")
-                },
-                if (hud.logSigned) Tone.NEUTRAL else Tone.ATTENTION,
+            // 1. Summary: what case, who, when, how long.
+            ReportHeader(
+                title = vm.brief?.title ?: vm.title,
+                subtitle = vm.brief?.category,
+                investigator = vm.investigatorName,
+                facts = facts, items = items, reportedAt = reportedAt,
             )
-            // The decision first (what happened, which evidence shows it), the custody record below it.
-            if (vm.source is SimSource.Case) Conclusion(vm, custody)
-            SectionHeader("Chain of custody")
-            if (custody.isEmpty()) Text("No evidence collected.", style = MaterialTheme.typography.bodyMedium)
-            custody.forEach { e ->
-                ForensimCard(Modifier.padding(bottom = Spacing.sm)) {
-                    Text((e.itemNumber?.let { "Item $it · " } ?: "") + e.description, style = MaterialTheme.typography.titleSmall)
-                    Text("Recovered from ${e.location}", style = MaterialTheme.typography.bodySmall)
-                    Text("${e.collectionMethod} by ${e.collectedBy}, ${e.collectedAt.atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm:ss"))}",
-                        style = MaterialTheme.typography.bodySmall)
-                    Text(e.packaging?.let { "Sealed in $it" } ?: "Not packaged", style = MaterialTheme.typography.bodySmall,
-                        color = if (e.packaging != null) ForensimTheme.colors.success else MaterialTheme.colorScheme.error)
-                }
+            // The decision (what happened, which evidence shows it) before the item record.
+            if (isCase) Conclusion(vm, custody)
+            // 2. Every item worked on, with a tick for each procedure step.
+            SectionHeader("Evidence (${items.size})")
+            if (items.isEmpty()) {
+                Text("No evidence documented or collected.", style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            items.forEach { item ->
+                val photos = listOfNotNull(
+                    game.photoOf(item.evidenceId, com.forensim.app.engine.ShotKind.OVERALL)?.let { "Overall" to it },
+                    game.photoOf(item.evidenceId, com.forensim.app.engine.ShotKind.SCALE)?.let { "Close-up with scale" to it },
+                )
+                ReportItemCard(item, vm.investigatorName, showContamination = game.mode != SimMode.ASSESSMENT, photos = photos)
             }
             if (vm.offline) {
+                Spacer(Modifier.height(Spacing.sm))
                 Banner("You're offline. When you submit, your report is saved on this phone and sent to be scored automatically " +
                     "when you're back online.", Tone.ATTENTION)
             }
+            // 3. What still needs attention, right above Submit.
+            Spacer(Modifier.height(Spacing.md))
+            ReadinessCard(checks, canReturnToScene = !hud.reportSubmitted, onFixInScene = { vm.resume() })
             vm.error?.let { Spacer(Modifier.height(Spacing.sm)); Banner(it, Tone.ERROR) }
             Spacer(Modifier.height(Spacing.lg))
             Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                OutlinedButton(onClick = vm::resume, modifier = Modifier.weight(1f).heightIn(min = Spacing.touchTarget)) {
+                OutlinedButton(onClick = { vm.resume() }, modifier = Modifier.weight(1f).heightIn(min = Spacing.touchTarget)) {
                     Icon(Icons.Outlined.SportsEsports, contentDescription = null); Spacer(Modifier.padding(2.dp)); Text("Back to scene")
                 }
                 PrimaryButton("Submit report", onClick = vm::submit, loading = vm.busy, enabled = !vm.needsConclusion, modifier = Modifier.weight(1f))
             }
+            Spacer(Modifier.height(Spacing.md))
         }
     }
 }

@@ -85,6 +85,31 @@ data class CustodyEntry(
     val contaminated: Boolean,
 )
 
+/**
+ * One item the investigator worked on (marked, photographed or collected), for the case report.
+ * Items never touched are left out, so the report doesn't reveal what was missed.
+ */
+data class ReportItem(
+    val evidenceId: String,
+    val itemNumber: Int?,
+    val description: String,
+    val location: String,
+    val marked: Boolean,
+    val photographed: Boolean,
+    val scalePhotographed: Boolean,
+    /** Collection technique ("Swab the stain"), null while the item is still in the scene. */
+    val collectionMethod: String?,
+    val collectedAt: Instant?,
+    val packaging: String?,
+    val sealedAt: Instant?,
+    val contaminated: Boolean,
+) {
+    val collected: Boolean get() = collectionMethod != null
+    val documented: Boolean get() = marked && photographed && scalePhotographed
+    /** "Item 3 (Bloodstain)" or just "Bloodstain" when it has no marker. */
+    val name: String get() = itemNumber?.let { "Item $it ($description)" } ?: description
+}
+
 private const val HUD_INTERVAL_S = 0.1f
 
 enum class CoachTone { INFO, SUCCESS, WARNING }
@@ -133,12 +158,37 @@ data class HudState(
     /** Compass heading (8-wise) plus the wall the exit door is on, for orientation. */
     val heading: String = "N",
     val doorWall: String = "S",
+    /** Set while the camera viewfinder is open. */
+    val photo: PhotoHud? = null,
+    /** The last shutter press (for the flash, sound and photo preview). */
+    val lastShot: ShotResult? = null,
+)
+
+/**
+ * The open viewfinder. [framing] is live framing advice, only outside graded cases (a real
+ * camera doesn't tell you; the shot is still checked when the shutter is pressed).
+ */
+data class PhotoHud(val label: String, val kind: ShotKind, val markerNumber: Int?, val framing: Framing?)
+
+/**
+ * One press of the shutter. [recorded]: the shot showed the item and went into the photo log
+ * as photo [photoNumber]; otherwise [note] says why it doesn't count.
+ */
+data class ShotResult(
+    val id: Long, val evidenceId: String, val kind: ShotKind, val label: String,
+    val recorded: Boolean, val quality: String, val note: String?, val photoNumber: Int,
 )
 
 data class MarkerPlacement(val number: Int, val bounds: Aabb)
 
 /** Immutable view for the renderer, rebuilt only when the scene changes. */
-data class RenderSnapshot(val evidence: List<Pair<PlacedEvidence, Boolean>>, val markers: List<MarkerPlacement>, val focusedId: String?)
+data class RenderSnapshot(
+    val evidence: List<Pair<PlacedEvidence, Boolean>>,
+    val markers: List<MarkerPlacement>,
+    val focusedId: String?,
+    /** The photo scale lying beside an item while its close-up is being taken. */
+    val scale: List<PhotoScale.Part> = emptyList(),
+)
 
 sealed interface GameAction {
     data object Interact : GameAction
@@ -149,6 +199,10 @@ sealed interface GameAction {
     data object SubmitReport : GameAction
     /** Case report conclusion: what happened and which collected items support it. */
     data class Conclude(val caseType: String, val evidenceIds: List<String>) : GameAction
+    /** Shutter pressed in the viewfinder; [image] is the captured frame (JPEG), if any. */
+    class TakePhoto(val image: ByteArray?) : GameAction
+    /** Viewfinder closed without a usable photo. */
+    data object CancelPhoto : GameAction
 }
 
 /** Thread-safe input written by the UI thread, read by the game loop. */
@@ -161,6 +215,12 @@ class InputState {
 
     fun addLook(dxRadians: Float, dyRadians: Float) = synchronized(lookLock) { lookX += dxRadians; lookY += dyRadians }
     fun drainLook(): Pair<Float, Float> = synchronized(lookLock) { val r = lookX to lookY; lookX = 0f; lookY = 0f; r }
+
+    /** Viewfinder zoom (1x..8x), set by the UI. */
+    @Volatile var photoZoom = 1f
+    /** Set by the renderer: the view's width / height and the unzoomed horizontal field of view. */
+    @Volatile var viewAspect = 16f / 9f
+    @Volatile var horizontalFov = 90f
 }
 
 /**
@@ -196,6 +256,19 @@ class SimulationGame(
     private var logSigned = false
     private var submitted = false
     private var focus: Target? = null
+    /** The open viewfinder, or null. */
+    private var photo: PhotoSubject? = null
+    private var lastShot: ShotResult? = null
+    private var shotSeq = 0L
+    private var photoCount = 0
+    /** Captured photos for this run (not saved with the case), keyed by evidence id and shot kind. */
+    private val photos = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
+
+    /** True while the viewfinder is open (read by the renderer to zoom the view). */
+    @Volatile var photoActive = false; private set
+
+    /** The photo taken of an item this run (overall or close-up), as JPEG bytes. */
+    fun photoOf(evidenceId: String, kind: ShotKind): ByteArray? = photos["$evidenceId/${kind.name}"]
     private var coach: CoachMessage? = null
     private var coachSeq = 0L
     private var sceneVersion = 0
@@ -229,7 +302,8 @@ class SimulationGame(
             hudDirty = true
         }
         sinceHud += clampedDt
-        val (mx, my) = applyDeadZone(input.moveX, input.moveY)
+        // Standing still while looking through the camera: aiming and zoom only.
+        val (mx, my) = if (photo != null) 0f to 0f else applyDeadZone(input.moveX, input.moveY)
         val (lx, ly) = input.drainLook()
         player.update(clampedDt, mx, my, lx, ly)
         updateFocus()
@@ -311,7 +385,9 @@ class SimulationGame(
                 if (mode.coaching) say(if (gloves) "Gloves on." else "Gloves removed.", CoachTone.INFO)
             }
             GameAction.Recenter -> player.recenterPitch()
-            GameAction.Interact -> interact()
+            GameAction.Interact -> if (photo == null) interact()
+            is GameAction.TakePhoto -> takePhoto(a.image)
+            GameAction.CancelPhoto -> closePhoto()
             is GameAction.Package -> packageItem(a.evidenceId, a.tool)
             is GameAction.Conclude -> conclude(a.caseType, a.evidenceIds)
             GameAction.SubmitReport -> {
@@ -353,23 +429,89 @@ class SimulationGame(
                 if (mode.coaching) say("Marker ${r.markerNumber} placed beside the ${type.displayName.lowercase()}.", CoachTone.SUCCESS)
             }
             Tool.CAMERA -> {
-                r.photographed = true
-                record("photograph", r.placed.id, null)
-                if (mode.coaching) {
-                    if (r.markerNumber == null) say("Photographed. Tip: place a numbered marker first so the item is identified in every image.", CoachTone.WARNING)
-                    else say("Photograph recorded in the photo log.", CoachTone.SUCCESS)
+                if (mode.coaching && r.markerNumber == null) {
+                    say("Tip: place a numbered marker first so the item is identified in every image.", CoachTone.WARNING)
                 }
+                openPhoto(r, ShotKind.OVERALL)
             }
             Tool.SCALE -> {
                 if (mode.coaching && !r.photographed) say("Take the photograph without a scale first, so the original condition is shown.", CoachTone.WARNING)
-                r.scalePhotographed = true
-                record("photograph_scale", r.placed.id, null)
-                if (mode.coaching && r.photographed) say("Scaled close-up recorded.", CoachTone.SUCCESS)
+                else if (mode.coaching) say("Scale placed beside the item.", CoachTone.INFO)
+                openPhoto(r, ShotKind.SCALE)
             }
             Tool.HAND, Tool.PRINT_KIT, Tool.SWAB_KIT, Tool.FORCEPS, Tool.CASTING_KIT -> collect(r)
             Tool.PAPER_BAG, Tool.PLASTIC_BAG, Tool.EVIDENCE_BOX -> say("Collect the item first, then package it from your inventory.", CoachTone.INFO)
         }
         if (r.documented && r.state == EvidenceState.DISCOVERED) r.state = EvidenceState.DOCUMENTED
+        sceneVersion++
+    }
+
+    // ------------------------------------------------------------------ photography
+
+    private fun openPhoto(r: EvidenceRecord, kind: ShotKind) {
+        val b = r.placed.bounds
+        val marker = r.markerNumber?.let { markerBox(b) }
+        photo = PhotoSubject(
+            evidenceId = r.placed.id,
+            kind = kind,
+            label = r.markerNumber?.let { "Item $it · ${r.placed.type.displayName}" } ?: r.placed.type.displayName,
+            item = b,
+            companion = if (kind == ShotKind.SCALE) PhotoScale.bounds(b) else marker,
+            markerNumber = r.markerNumber,
+        )
+        photoActive = true
+        input.photoZoom = 1f
+    }
+
+    private fun closePhoto() {
+        if (photo?.kind == ShotKind.SCALE) sceneVersion++ // the scale is picked up again
+        photo = null
+        photoActive = false
+        input.photoZoom = 1f
+    }
+
+    /** How the current view frames the open subject (zoomed field of view, live). */
+    private fun currentFraming(s: PhotoSubject): Framing {
+        val fov = input.horizontalFov / input.photoZoom.coerceIn(PhotoFraming.MIN_ZOOM, PhotoFraming.MAX_ZOOM)
+        return PhotoFraming.evaluate(player.eye, player.yaw, player.pitch, fov, input.viewAspect, s)
+    }
+
+    private fun takePhoto(image: ByteArray?) {
+        val s = photo ?: return
+        val r = records[s.evidenceId] ?: return closePhoto()
+        val framing = currentFraming(s)
+        val blocking = framing.issues.firstOrNull { it.blocking }
+        if (blocking != null) {
+            // Doesn't count; the viewfinder stays open for another try.
+            lastShot = ShotResult(++shotSeq, s.evidenceId, s.kind, s.label, false, framing.quality,
+                "This photo can't be used. ${blocking.hint}", 0)
+            say("This photo can't be used. ${blocking.hint}", CoachTone.WARNING)
+            return
+        }
+        photoCount++
+        image?.let { photos["${s.evidenceId}/${s.kind.name}"] = it }
+        val extra = mapOf(
+            "quality" to JsonPrimitive(framing.quality),
+            "zoom" to JsonPrimitive((input.photoZoom * 10).toInt() / 10f),
+            "fill" to JsonPrimitive((framing.fill * 100).toInt() / 100f),
+            "photo" to JsonPrimitive(photoCount),
+        )
+        if (s.kind == ShotKind.OVERALL) {
+            r.photographed = true
+            record("photograph", r.placed.id, null, extra)
+        } else {
+            r.scalePhotographed = true
+            record("photograph_scale", r.placed.id, null, extra)
+        }
+        val advice = framing.issues.firstOrNull()?.hint
+        lastShot = ShotResult(++shotSeq, s.evidenceId, s.kind, s.label, true, framing.quality,
+            if (mode.coaching && advice != null) "Usable. Next time: ${advice.replaceFirstChar { it.lowercase() }}" else null, photoCount)
+        if (mode.coaching) {
+            val what = if (s.kind == ShotKind.OVERALL) "Photo $photoCount recorded in the photo log." else "Close-up with scale recorded as photo $photoCount."
+            say(if (framing.good) "$what Well framed." else what, CoachTone.SUCCESS)
+        }
+        if (r.documented && r.state == EvidenceState.DISCOVERED) r.state = EvidenceState.DOCUMENTED
+        closePhoto()
         sceneVersion++
     }
 
@@ -518,6 +660,27 @@ class SimulationGame(
 
     fun recordsSnapshot(): List<EvidenceRecord> = records.values.toList()
 
+    /** Items worked on, by marker number. Call only while the game loop is paused (report page). */
+    fun reportItems(): List<ReportItem> = records.values
+        .filter { it.markerNumber != null || it.photographed || it.scalePhotographed || it.collectTool != null }
+        .sortedWith(compareBy<EvidenceRecord>({ it.markerNumber ?: Int.MAX_VALUE }, { it.placed.id }))
+        .map { r ->
+            ReportItem(
+                evidenceId = r.placed.id,
+                itemNumber = r.markerNumber,
+                description = r.placed.type.displayName,
+                location = r.placed.locationLabel,
+                marked = r.markerNumber != null,
+                photographed = r.photographed,
+                scalePhotographed = r.scalePhotographed,
+                collectionMethod = r.collectTool?.actionLabel,
+                collectedAt = r.collectedAt,
+                packaging = r.packageTool?.label,
+                sealedAt = r.packagedAt,
+                contaminated = r.contaminated,
+            )
+        }
+
     private fun say(text: String, tone: CoachTone) {
         coach = CoachMessage(++coachSeq, text, tone)
     }
@@ -539,6 +702,12 @@ class SimulationGame(
         }
         // Training and the tutorial explain why; the guided practice case only says what.
         val teach = trainingPart != null || mode == SimMode.TUTORIAL
+        photo?.let { p ->
+            return if (p.kind == ShotKind.OVERALL) "Frame the whole item with its marker, then press the shutter." +
+                    if (teach) " Drag to aim, pinch or use the slider to zoom." else ""
+                else "Zoom in for a close-up: fill the frame with the item and the scale, then press the shutter." +
+                    if (teach) " The scale lets the item be measured from the photo later." else ""
+        }
         if (!logSigned) return "Walk to the clipboard stand by the door and sign the scene entry log." +
             if (teach) " Everyone who enters a scene is logged, so it is known who could have touched what." else ""
         if (!gloves) return "Put on gloves using the glove button." +
@@ -569,6 +738,7 @@ class SimulationGame(
         if (mode == SimMode.ASSESSMENT) return null // graded: never any help
         if (trainingPart == TrainingPart.SOLO) return null // Part 3: students work it out themselves
         if (submitted) return null
+        if (photo != null) return null // the viewfinder gives its own framing hints
         if (trainingDone()) return if (trainingPart != null) GuideTarget.FinishPart else null
         if (!logSigned) return if (focus == Target.SceneLog) GuideTarget.Interact else GuideTarget.World(layout.sceneLog.center)
         if (!gloves) return GuideTarget.Gloves
@@ -588,14 +758,13 @@ class SimulationGame(
         return if (tool != needed) GuideTarget.ToolChip(needed) else GuideTarget.Interact
     }
 
+    /** Where an item's numbered marker stands: just to its right. */
+    private fun markerBox(b: Aabb) = Aabb.onSurface(b.max.x + 0.09f, b.min.y, b.center.z, 0.07f, 0.1f, 0.05f)
+
     private fun buildRenderSnapshot(): RenderSnapshot = RenderSnapshot(
         evidence = records.values.map { it.placed to it.inScene },
-        markers = records.values.mapNotNull { r ->
-            r.markerNumber?.let { n ->
-                val b = r.placed.bounds
-                MarkerPlacement(n, Aabb.onSurface(b.max.x + 0.09f, b.min.y, b.center.z, 0.07f, 0.1f, 0.05f))
-            }
-        },
+        markers = records.values.mapNotNull { r -> r.markerNumber?.let { n -> MarkerPlacement(n, markerBox(r.placed.bounds)) } },
+        scale = photo?.takeIf { it.kind == ShotKind.SCALE }?.let { PhotoScale.parts(it.item) }.orEmpty(),
         focusedId = when (val f = focus) {
             is Target.Evidence -> f.record.placed.id
             Target.SceneLog -> "scene_log"
@@ -659,6 +828,8 @@ class SimulationGame(
             allPackaged = records.isNotEmpty() && records.values.all { it.state == EvidenceState.PACKAGED || it.state == EvidenceState.SUBMITTED },
             heading = compass(player.yaw),
             doorWall = layout.template.door.wall.take(1).uppercase(),
+            photo = photo?.let { PhotoHud(it.label, it.kind, it.markerNumber, if (mode.coaching) currentFraming(it) else null) },
+            lastShot = lastShot,
         )
         if (next != _hud.value) _hud.value = next
     }

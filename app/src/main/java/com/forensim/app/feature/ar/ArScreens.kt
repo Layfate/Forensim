@@ -13,6 +13,9 @@ import androidx.compose.material.icons.outlined.RotateLeft
 import androidx.compose.material.icons.outlined.RotateRight
 import androidx.compose.material.icons.outlined.ZoomIn
 import androidx.compose.material.icons.outlined.ZoomOut
+import androidx.compose.material.icons.outlined.Print
+import androidx.compose.material.icons.outlined.DocumentScanner
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material3.Surface
 import com.forensim.app.core.designsystem.IconButton
 import com.forensim.app.core.designsystem.TextButton
@@ -108,12 +111,13 @@ internal val specimenFeatures = mapOf(
 )
 
 @Composable
-fun ArHubScreen(openViewer: (String) -> Unit, openCamera: ((String) -> Unit)? = null) {
+fun ArHubScreen(openViewer: (String) -> Unit, openCamera: ((String) -> Unit)? = null, openScan: (() -> Unit)? = null) {
     val context = LocalContext.current
     val caps = remember { detectCapabilities(context) }
     val ar = rememberArSupport()
     // Full AR, or camera view on phones without ARCore; null when the phone can do neither.
     val camera = openCamera?.takeIf { ar != ArSupport.UNSUPPORTED || (caps.camera && caps.gyroscope) }
+    val scan = openScan?.takeIf { caps.camera }
     var showDevice by rememberSaveable { mutableStateOf(false) }
     ScreenScaffold(title = stringResource(R.string.title_evidence_lab)) { padding ->
         WorkspaceList(Modifier.padding(padding)) {
@@ -125,37 +129,37 @@ fun ArHubScreen(openViewer: (String) -> Unit, openCamera: ((String) -> Unit)? = 
                         Column(Modifier.weight(1f)) {
                             Text("See evidence in your room", style = MaterialTheme.typography.titleMedium)
                             Text(when {
-                                ar != ArSupport.UNSUPPORTED -> "Point the camera at a table or the floor and tap to place a specimen life-size. Swipe left or right to go through them."
-                                caps.camera && caps.gyroscope -> "This phone doesn't support full AR, so specimens open in camera view: each one floats in front of you. Swipe left or right to go through them."
+                                ar != ArSupport.UNSUPPORTED -> "Place a specimen life-size on a table or the floor. Tap Inspect and its evidence file appears beside it."
+                                caps.camera && caps.gyroscope -> "This phone doesn't support full AR, so specimens open in camera view, floating in front of you. Tap Inspect for the evidence file."
                                 else -> "This phone has no camera or motion sensor for AR. You can still inspect every specimen in 3D."
                             }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
-                    camera?.let { open ->
-                        androidx.compose.foundation.layout.Spacer(Modifier.height(Spacing.md))
-                        com.forensim.app.core.designsystem.PrimaryButton("Open camera",
-                            onClick = { open(SpecimenCategory.ordered.first().key) }, modifier = Modifier.fillMaxWidth())
-                    }
+                    val first = SpecimenCategory.ordered.first().key
+                    androidx.compose.foundation.layout.Spacer(Modifier.height(Spacing.md))
+                    if (camera != null) com.forensim.app.core.designsystem.PrimaryButton("Open camera",
+                        onClick = { camera(first) }, modifier = Modifier.fillMaxWidth())
+                    else com.forensim.app.core.designsystem.PrimaryButton("View specimens in 3D",
+                        onClick = { openViewer(first) }, modifier = Modifier.fillMaxWidth())
                 }
             }
-            // Specimens by group. Red herrings are never listed: that would tell students which objects to ignore.
-            SpecimenCategory.shown.forEach { category ->
-                item("cat-${category.name}") {
-                    SectionHeader("${category.label} (${category.specimens.size})", trailing = camera?.let { open ->
-                        {
-                            TextButton(onClick = { open(category.specimens.first().key) }) {
-                                Icon(Icons.Outlined.ViewInAr, contentDescription = null, modifier = Modifier.size(18.dp))
-                                androidx.compose.foundation.layout.Spacer(Modifier.width(Spacing.xs))
-                                Text("Camera")
-                            }
+            // Scan a real picture (printed scan card or a screen): its evidence file appears on it.
+            if (scan != null) item("scan") {
+                ForensimCard {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.md)) {
+                        IconTile(Icons.Outlined.Fingerprint, size = 48.dp)
+                        Column(Modifier.weight(1f)) {
+                            Text("Scan evidence", style = MaterialTheme.typography.titleMedium)
+                            Text("Point the camera at a ForenSim scan card, from photography to ballistics (subjects 1 to 6): " +
+                                "its description appears on it in AR. ${ScanTargets.all.size} cards to print.",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                    })
-                    com.forensim.app.core.designsystem.ListGroup {
-                        category.specimens.forEachIndexed { i, type ->
-                            if (i > 0) com.forensim.app.core.designsystem.ListDivider()
-                            com.forensim.app.core.designsystem.ListRow(type.displayName, subtitle = type.description.substringBefore(". ").removeSuffix("."),
-                                icon = Icons.Outlined._3dRotation, onClick = { openViewer(type.key) })
-                        }
+                    }
+                    androidx.compose.foundation.layout.Spacer(Modifier.height(Spacing.md))
+                    Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                        HubActionButton("Start scanning", Icons.Outlined.DocumentScanner, primary = true, onClick = scan, modifier = Modifier.weight(1f))
+                        HubActionButton("Print cards", Icons.Outlined.Print, primary = false,
+                            onClick = { runCatching { ScanSheet.print(context) } }, modifier = Modifier.weight(1f))
                     }
                 }
             }
@@ -182,6 +186,25 @@ fun ArHubScreen(openViewer: (String) -> Unit, openCamera: ((String) -> Unit)? = 
             }
         }
     }
+}
+
+/**
+ * One of a pair of side-by-side actions on the Evidence lab cards: both the same height, shape
+ * and padding, an icon and a one-line label, filled ([primary]) or outlined.
+ */
+@Composable
+private fun HubActionButton(text: String, icon: androidx.compose.ui.graphics.vector.ImageVector, primary: Boolean,
+                            onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val shape = androidx.compose.foundation.shape.CircleShape
+    val padding = androidx.compose.foundation.layout.PaddingValues(horizontal = Spacing.md)
+    val size = modifier.height(48.dp)
+    val content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {
+        Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
+        androidx.compose.foundation.layout.Spacer(Modifier.width(Spacing.xs))
+        Text(text, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+    }
+    if (primary) com.forensim.app.core.designsystem.Button(onClick = onClick, modifier = size, shape = shape, contentPadding = padding, content = content)
+    else com.forensim.app.core.designsystem.OutlinedButton(onClick = onClick, modifier = size, shape = shape, contentPadding = padding, content = content)
 }
 
 @Composable

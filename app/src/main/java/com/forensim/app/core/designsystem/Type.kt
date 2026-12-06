@@ -47,6 +47,7 @@ fun fontFamilyFor(font: AppFont): FontFamily {
         Font(googleFont = google, fontProvider = GoogleFontsProvider, weight = FontWeight.SemiBold),
         Font(googleFont = google, fontProvider = GoogleFontsProvider, weight = FontWeight.Bold),
         Font(R.font.inter_regular, FontWeight.Normal),
+        Font(R.font.inter_medium, FontWeight.Medium),
         Font(R.font.inter_semibold, FontWeight.SemiBold),
     )
 }
@@ -68,11 +69,12 @@ val Poppins = FontFamily(
 )
 
 /**
- * Inter (SIL OFL 1.1, see assets/licenses/inter.txt), bundled in two weights. Medium falls back to
- * Regular and Bold/ExtraBold to SemiBold.
+ * Inter 3.19 (SIL OFL 1.1, see assets/licenses/inter.txt), bundled in three weights: Regular 400,
+ * Medium 500 and SemiBold 600. Bold/ExtraBold fall back to SemiBold.
  */
 val Inter = FontFamily(
     Font(R.font.inter_regular, FontWeight.Normal),
+    Font(R.font.inter_medium, FontWeight.Medium),
     Font(R.font.inter_semibold, FontWeight.SemiBold),
 )
 

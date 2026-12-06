@@ -152,8 +152,8 @@ private fun PhoneMock(dark: Boolean, modifier: Modifier) {
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         androidx.compose.foundation.Image(
-            androidx.compose.ui.res.painterResource(R.drawable.forensim_badge_dark), contentDescription = null,
-            modifier = Modifier.size(20.dp).then(if (dark) Modifier.border(0.5.dp, Color(0xFF6A6B70), CircleShape) else Modifier),
+            androidx.compose.ui.res.painterResource(if (dark) R.drawable.forensim_badge_dark else R.drawable.forensim_badge_light), contentDescription = null,
+            modifier = Modifier.size(20.dp).border(0.5.dp, if (dark) Color(0xFF6A6B70) else Palette.LightHair, CircleShape),
         )
         Box(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(block))
         Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {

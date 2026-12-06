@@ -141,3 +141,42 @@ private fun TabButton(
         }
     }
 }
+
+/**
+ * Graded | Practice switch above a quiz list: a compact two-part control, lighter than the class
+ * tabs above it so it reads as a filter inside the Quizzes section.
+ */
+@Composable
+fun QuizKindTabs(graded: Boolean, gradedCount: Int, practiceCount: Int, onSelect: (graded: Boolean) -> Unit, modifier: Modifier = Modifier) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        modifier.fillMaxWidth().background(cs.surfaceContainerHighest, RoundedCornerShape(12.dp)).padding(4.dp).selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        KindSegment("Graded", gradedCount, selected = graded, Modifier.weight(1f)) { onSelect(true) }
+        KindSegment("Practice", practiceCount, selected = !graded, Modifier.weight(1f)) { onSelect(false) }
+    }
+}
+
+@Composable
+private fun KindSegment(label: String, count: Int, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        selected = selected,
+        onClick = onClick,
+        shape = RoundedCornerShape(9.dp),
+        color = if (selected) cs.surface else androidx.compose.ui.graphics.Color.Transparent,
+        contentColor = if (selected) cs.onSurface else cs.onSurfaceVariant,
+        border = if (selected) BorderStroke(1.dp, cs.outlineVariant) else null,
+        modifier = modifier.heightIn(min = 44.dp).semantics { role = Role.Tab; contentDescription = "$label quizzes, $count" },
+    ) {
+        Row(Modifier.padding(horizontal = Spacing.sm, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center) {
+            Text(label, style = MaterialTheme.typography.labelLarge.copy(
+                fontWeight = if (selected) androidx.compose.ui.text.font.FontWeight.SemiBold else androidx.compose.ui.text.font.FontWeight.Medium))
+            Spacer(Modifier.width(6.dp))
+            Text("$count", style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = TabularNumbers),
+                color = if (selected) cs.onSurfaceVariant else cs.outline)
+        }
+    }
+}

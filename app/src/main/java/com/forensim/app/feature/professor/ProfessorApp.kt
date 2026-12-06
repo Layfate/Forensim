@@ -115,6 +115,7 @@ import com.forensim.app.feature.student.ArRoute
 import com.forensim.app.feature.student.ControlsRoute
 import com.forensim.app.feature.student.EvidenceViewerRoute
 import com.forensim.app.feature.student.ArCameraRoute
+import com.forensim.app.feature.student.ScanEvidenceRoute
 import com.forensim.app.feature.student.LessonRoute
 import com.forensim.app.feature.student.SimSessionRoute
 import com.forensim.app.feature.student.SimulateRoute
@@ -237,6 +238,19 @@ class ProfessorViewModel(private val c: AppContainer) : ViewModel() {
                 "Answer visibility updated"
             } catch (e: ApiException) {
                 put(before)
+                e.message
+            }
+        }
+    }
+    /** Changes when a quiz opens and closes; the list updates once the server accepts it. */
+    fun setQuizSchedule(q: Quiz, opensAt: java.time.Instant?, closesAt: java.time.Instant?, onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            message = try {
+                val saved = c.staff.setQuizSchedule(q.id, opensAt, closesAt)
+                edit { d -> d.copy(quizzes = d.quizzes.map { if (it.id == q.id) it.copy(availableFrom = saved.availableFrom, availableUntil = saved.availableUntil) else it }) }
+                onDone()
+                "Quiz schedule updated"
+            } catch (e: ApiException) {
                 e.message
             }
         }
@@ -524,13 +538,16 @@ class ProfessorViewModel(private val c: AppContainer) : ViewModel() {
         }
     }
 
-    fun createQuiz(k: CourseClass, title: String, graded: Boolean, minutes: Int?, attempts: Int?, questions: List<QuizDraftQuestion>, onDone: () -> Unit) {
+    fun createQuiz(
+        k: CourseClass, title: String, graded: Boolean, minutes: Int?,
+        opensAt: java.time.Instant?, closesAt: java.time.Instant?, questions: List<QuizDraftQuestion>, onDone: () -> Unit,
+    ) {
         if (publishing) return
         publishing = true; publishError = null
         viewModelScope.launch {
             try {
                 val moduleId = k.moduleId ?: throw ApiException(400, "This class has no subject.")
-                c.staff.createQuiz(moduleId, title.trim(), graded, minutes, attempts, questions, classId = k.id)
+                c.staff.createQuiz(moduleId, title.trim(), graded, minutes, opensAt, closesAt, questions, classId = k.id)
                 message = "Quiz \"${title.trim()}\" is open in ${k.name}"
                 load(); onDone()
             } catch (e: ApiException) {
@@ -549,6 +566,7 @@ class ProfessorViewModel(private val c: AppContainer) : ViewModel() {
 @Serializable data object ProfProfileRoute
 @Serializable data class ProfClassRoute(val classId: String)
 @Serializable data class ProfQuizRoute(val quizId: String)
+@Serializable data class ProfStudentRoute(val classId: String, val studentId: String)
 @Serializable data class UploadPdfRoute(val classId: String? = null)
 @Serializable data class CreateQuizRoute(val classId: String? = null)
 @Serializable data class AiQuizRoute(val classId: String? = null)
@@ -624,14 +642,21 @@ fun ProfessorApp(user: UserAccount) {
                     openQuiz = { nav.navigate(ProfQuizRoute(it)) },
                     openUpload = { id -> vm.publishError = null; nav.navigate(UploadPdfRoute(id)) },
                     openChat = { id, title -> nav.navigate(com.forensim.app.feature.student.ClassChatRoute(id, title)) },
+                    openStudent = { classId, studentId -> nav.navigate(ProfStudentRoute(classId, studentId)) },
                 )
+            }
+            composable<ProfStudentRoute> { back ->
+                val r = back.toRoute<ProfStudentRoute>()
+                StudentPerformanceScreen(vm, r.classId, r.studentId, onBack = { nav.popBackStack() }, openQuiz = { nav.navigate(ProfQuizRoute(it)) })
             }
             composable<ProfQuizRoute> { back ->
                 ProfessorQuizDetail(vm, back.toRoute<ProfQuizRoute>().quizId, onBack = { nav.popBackStack() })
             }
             composable<com.forensim.app.feature.student.ClassChatRoute> { back ->
                 val r = back.toRoute<com.forensim.app.feature.student.ClassChatRoute>()
-                com.forensim.app.feature.classes.ClassChatScreen(r.classId, r.title, canModerate = true, onBack = { nav.popBackStack() })
+                com.forensim.app.core.designsystem.RequiresConnection(r.title, androidx.compose.ui.res.stringResource(com.forensim.app.R.string.offline_chat), onBack = { nav.popBackStack() }) {
+                    com.forensim.app.feature.classes.ClassChatScreen(r.classId, r.title, canModerate = true, onBack = { nav.popBackStack() })
+                }
             }
             composable<ProfProfileRoute> {
                 ProfessorProfileHub(
@@ -657,7 +682,10 @@ fun ProfessorApp(user: UserAccount) {
             }
             composable<AiQuizRoute> { back -> AiQuizScreen(vm, back.toRoute<AiQuizRoute>().classId, onBack = { nav.popBackStack() }) }
             composable<TutorRoute> { back ->
-                TutorScreen(back.toRoute<TutorRoute>().moduleTitle, openLesson = { nav.navigate(LessonRoute(it)) }, onBack = { nav.popBackStack() })
+                com.forensim.app.core.designsystem.RequiresConnection(androidx.compose.ui.res.stringResource(com.forensim.app.R.string.ai_tutor),
+                    androidx.compose.ui.res.stringResource(com.forensim.app.R.string.offline_tutor), onBack = { nav.popBackStack() }) {
+                    TutorScreen(back.toRoute<TutorRoute>().moduleTitle, openLesson = { nav.navigate(LessonRoute(it)) }, onBack = { nav.popBackStack() })
+                }
             }
             composable<LessonRoute> { back ->
                 LessonScreen(back.toRoute<LessonRoute>().lessonId, onBack = { nav.popBackStack() },
@@ -676,7 +704,13 @@ fun ProfessorApp(user: UserAccount) {
                     onCreated = { id -> nav.navigate(CaseDetailRoute(id)) { popUpTo<CaseBuilderRoute> { inclusive = true } } })
             }
             composable<CaseDetailRoute> { back -> CaseDetailScreen(vm, back.toRoute<CaseDetailRoute>().caseId, onBack = { nav.popBackStack() }) }
-            composable<ArRoute> { ArHubScreen(openViewer = { nav.navigate(EvidenceViewerRoute(it)) }, openCamera = { nav.navigate(ArCameraRoute(it)) }) }
+            composable<ArRoute> {
+                ArHubScreen(openViewer = { nav.navigate(EvidenceViewerRoute(it)) }, openCamera = { nav.navigate(ArCameraRoute(it)) },
+                    openScan = { nav.navigate(ScanEvidenceRoute) })
+            }
+            composable<ScanEvidenceRoute> {
+                com.forensim.app.feature.ar.ScanEvidenceScreen(onBack = { nav.popBackStack() })
+            }
             composable<EvidenceViewerRoute> { back ->
                 val type = back.toRoute<EvidenceViewerRoute>().type
                 EvidenceViewerScreen(type, onBack = { nav.popBackStack() }, openAr = { nav.navigate(ArCameraRoute(type)) })
@@ -690,7 +724,8 @@ fun ProfessorApp(user: UserAccount) {
     }
 }
 
-private fun NavDestination.hasSurfaceView() = hasRoute(SimSessionRoute::class) || hasRoute(EvidenceViewerRoute::class) || hasRoute(ArCameraRoute::class)
+private fun NavDestination.hasSurfaceView() = hasRoute(SimSessionRoute::class) || hasRoute(EvidenceViewerRoute::class) || hasRoute(ArCameraRoute::class) ||
+    hasRoute(ScanEvidenceRoute::class)
 
 // ----------------------------------------------------------------------------- Home
 

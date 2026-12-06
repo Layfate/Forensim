@@ -51,6 +51,8 @@
     <string name="graded_work">Graded work</string>
     <string name="attempts_left">%1$d of %2$d attempts left</string>
     <string name="unlimited_attempts">Unlimited attempts</string>
+    <string name="quiz_open_now">Open now</string>
+    <string name="quiz_upcoming">Upcoming</string>
     <string name="in_progress">In progress</string>
     <string name="due">Due</string>
     <string name="your_progress">Your progress</string>
@@ -248,6 +250,12 @@
     <string name="create_an_account">Create an account</string>
     <string name="new_accounts_note">New accounts start as students. Professors are approved by an administrator.</string>
     <string name="training_disclaimer">ForenSim is a training simulation, not a validated investigative instrument.</string>
+    <string name="email_placeholder">name@example.com</string>
+    <string name="password_placeholder">Enter your password</string>
+    <string name="new_password_placeholder">Create a password</string>
+    <string name="full_name_placeholder">Enter your full name</string>
+    <string name="password_requirements">Password requirements</string>
+    <string name="password_strength_value">Strength: %1$s</string>
     <string name="reset_your_password">Reset your password</string>
     <string name="reset_body">We\'ll e-mail you a link to choose a new password.</string>
     <string name="password_strength">Password strength</string>
@@ -352,6 +360,7 @@
     <string name="subject_n">Subject %1$d</string>
     <string name="done_of">%1$d/%2$d done</string>
     <string name="no_lessons_unlocked">No lessons unlocked yet</string>
+    <string name="none_unlocked_yet">None unlocked yet</string>
     <string name="terms_of_use">Terms of Use</string>
     <string name="privacy_policy">Privacy Policy</string>
     <string name="consent_sign_in">By signing in, you agree to our %1$s and %2$s.</string>
@@ -493,4 +502,10 @@
     <string name="ex_paracelsus_a">Paracelsus</string>
     <string name="ex_paracelsus_hint">Father of toxicology: \"the dose makes the poison\"</string>
     <string name="ex_paracelsus_fact">Paracelsus (1493 to 1541) taught that any substance can be a poison at a high enough dose.</string>
+    <string name="offline_title">You’re offline</string>
+    <string name="offline_opens_when_online">This page opens by itself when you’re back online.</string>
+    <string name="offline_banner">You’re offline. Saved lessons, practice in the 3D lab and AR still work. Quizzes, graded cases, class chat and the tutor need a connection.</string>
+    <string name="offline_quiz">Quizzes need an internet connection so your answers are saved and graded on time. Saved lessons, practice in the 3D lab and AR still work offline.</string>
+    <string name="offline_chat">Class chat needs an internet connection to send and load messages. Saved lessons, practice in the 3D lab and AR still work offline.</string>
+    <string name="offline_tutor">The AI tutor needs an internet connection to answer. Saved lessons, practice in the 3D lab and AR still work offline.</string>
 </resources>

@@ -412,12 +412,16 @@ class LearningRepository(private val client: SupabaseClient, private val cache: 
     /** Graded questions are only returned by RLS while the student holds an attempt. */
     suspend fun questions(quizId: String): List<Question> =
         client.select(
-            "questions?select=id,quiz_id,position,prompt,objective,question_options(id,position,body)&quiz_id=eq.$quizId&order=position&question_options.order=position",
+            "questions?select=id,quiz_id,position,prompt,objective,kind,question_options(id,position,body)&quiz_id=eq.$quizId&order=position&question_options.order=position",
             ListSerializer(Question.serializer()),
         )
 
     suspend fun checkPracticeAnswer(questionId: String, optionId: String): PracticeFeedback =
         client.rpc("check_practice_answer", buildJsonObject { put("p_question_id", questionId); put("p_option_id", optionId) }, PracticeFeedback.serializer())
+
+    /** Fill-in-the-blank practice check; matching (case, spaces) happens on the server. */
+    suspend fun checkPracticeTextAnswer(questionId: String, text: String): PracticeFeedback =
+        client.rpc("check_practice_text_answer", buildJsonObject { put("p_question_id", questionId); put("p_text", text) }, PracticeFeedback.serializer())
 
     suspend fun myAttempts(): List<QuizAttempt> {
         val uid = client.session.value?.userId ?: return emptyList()
@@ -429,11 +433,18 @@ class LearningRepository(private val client: SupabaseClient, private val cache: 
         client.rpc("create_quiz_attempt", buildJsonObject { put("p_quiz_id", quizId) }, QuizAttempt.serializer())
 
     suspend fun responses(attemptId: String): List<QuizResponse> =
-        client.select("quiz_responses?select=question_id,option_id&attempt_id=eq.$attemptId", ListSerializer(QuizResponse.serializer()))
+        client.select("quiz_responses?select=question_id,option_id,text_answer&attempt_id=eq.$attemptId", ListSerializer(QuizResponse.serializer()))
 
     suspend fun saveResponse(attemptId: String, questionId: String, optionId: String) {
         client.rpcRaw("save_quiz_response", buildJsonObject {
             put("p_attempt_id", attemptId); put("p_question_id", questionId); put("p_option_id", optionId)
+        })
+    }
+
+    /** Saves a typed answer; an empty one clears it. */
+    suspend fun saveTextResponse(attemptId: String, questionId: String, text: String) {
+        client.rpcRaw("save_quiz_text_response", buildJsonObject {
+            put("p_attempt_id", attemptId); put("p_question_id", questionId); put("p_text", text)
         })
     }
 
@@ -852,23 +863,45 @@ class StaffRepository(private val client: SupabaseClient) {
         }
     }
 
-    suspend fun createQuiz(moduleId: String, title: String, graded: Boolean, timeLimitMinutes: Int?, maxAttempts: Int?, questions: List<QuizDraftQuestion>, classId: String? = null): Quiz =
+    /**
+     * Creates and publishes a quiz. Graded quizzes allow one attempt per student. [availableFrom] /
+     * [availableUntil] bound when students can take it (null = no bound).
+     */
+    suspend fun createQuiz(
+        moduleId: String, title: String, graded: Boolean, timeLimitMinutes: Int?,
+        availableFrom: java.time.Instant?, availableUntil: java.time.Instant?,
+        questions: List<QuizDraftQuestion>, classId: String? = null,
+    ): Quiz =
         client.rpc("professor_create_quiz", buildJsonObject {
             put("p_module_id", moduleId); put("p_title", title); put("p_kind", if (graded) "graded" else "practice")
             classId?.let { put("p_class_id", it) }
             put("p_time_limit_seconds", timeLimitMinutes?.let { it * 60 } ?: 0)
-            put("p_max_attempts", maxAttempts ?: 0)
+            put("p_available_from", availableFrom?.toString())
+            put("p_available_until", availableUntil?.toString())
             put("p_questions", buildJsonArray {
                 questions.forEach { q ->
                     add(buildJsonObject {
+                        put("kind", if (q.fillBlank) "fill_blank" else "choice")
                         put("prompt", q.prompt.trim())
-                        put("options", buildJsonArray { q.options.forEach { add(JsonPrimitive(it.trim())) } })
-                        put("correct", q.correct)
+                        if (q.fillBlank) {
+                            put("answers", buildJsonArray { q.answers.map { it.trim() }.filter { it.isNotEmpty() }.forEach { add(JsonPrimitive(it)) } })
+                        } else {
+                            put("options", buildJsonArray { q.options.forEach { add(JsonPrimitive(it.trim())) } })
+                            put("correct", q.correct)
+                        }
                         put("explanation", q.explanation.trim())
                         put("points", q.points)
                     })
                 }
             })
+        }, Quiz.serializer())
+
+    /** Changes when an existing quiz opens and closes (null = no bound). */
+    suspend fun setQuizSchedule(quizId: String, availableFrom: java.time.Instant?, availableUntil: java.time.Instant?): Quiz =
+        client.rpc("professor_set_quiz_schedule", buildJsonObject {
+            put("p_quiz_id", quizId)
+            put("p_available_from", availableFrom?.toString())
+            put("p_available_until", availableUntil?.toString())
         }, Quiz.serializer())
 
     // Professor-generated cases --------------------------------------------------
@@ -981,4 +1014,7 @@ data class QuizDraftQuestion(
     val correct: Int,
     val explanation: String = "",
     val points: Int = 1,
+    /** Fill in the blank: no options; any of [answers] is accepted (case and extra spaces ignored). */
+    val fillBlank: Boolean = false,
+    val answers: List<String> = emptyList(),
 )

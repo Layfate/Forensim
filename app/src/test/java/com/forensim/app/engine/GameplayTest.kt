@@ -105,7 +105,7 @@ class GameplayTest {
             aimAt(game, ev.bounds.center)
             assertEquals(ev.id, game.hud.value.focus?.evidenceId)
             for (tool in listOf(Tool.MARKER, Tool.CAMERA, Tool.SCALE, ev.type.recommendedCollect)) {
-                game.post(GameAction.SelectTool(tool)); game.post(GameAction.Interact); game.step(0.016f)
+                game.post(GameAction.SelectTool(tool)); game.post(GameAction.Interact); game.step(0.016f); game.snapIfViewfinder()
             }
             game.post(GameAction.Package(ev.id, ev.type.recommendedPackaging.first())); game.step(0.016f)
         }
@@ -163,6 +163,7 @@ class GameplayTest {
             GuideTarget.FinishPart -> return false
         }
         game.step(0.016f)
+        game.snapIfViewfinder()
         return true
     }
 

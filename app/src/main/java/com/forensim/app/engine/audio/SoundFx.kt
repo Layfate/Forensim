@@ -15,7 +15,7 @@ import kotlin.math.exp
 import kotlin.math.sin
 
 /** Short interface sounds for the 3D lab. */
-enum class Sfx { SUCCESS, WARNING, INFO }
+enum class Sfx { SUCCESS, WARNING, INFO, SHUTTER }
 
 /**
  * Tiny sound-effect player. The tones are synthesised once into WAV files in the cache directory,
@@ -61,6 +61,7 @@ class SoundFx(context: Context) {
             Sfx.WARNING -> VibrationEffect.createWaveform(longArrayOf(0, 60, 60, 60), -1)
             Sfx.SUCCESS -> VibrationEffect.createOneShot(30, VibrationEffect.DEFAULT_AMPLITUDE)
             Sfx.INFO -> return
+            Sfx.SHUTTER -> VibrationEffect.createOneShot(15, VibrationEffect.DEFAULT_AMPLITUDE)
         }
         runCatching { vibrator.vibrate(effect) }
     }
@@ -74,6 +75,20 @@ class SoundFx(context: Context) {
         Sfx.WARNING -> tone(233.1, 0.12, square = true) + silence(0.05) + tone(196.0, 0.16, square = true)
         // Soft single blip.
         Sfx.INFO -> tone(523.3, 0.07)
+        // Camera shutter: two short filtered-noise clicks (curtain open, curtain close).
+        Sfx.SHUTTER -> click(0.035, 0.9) + silence(0.045) + click(0.05, 0.7)
+    }
+
+    private fun click(seconds: Double, level: Double): ShortArray {
+        val rnd = java.util.Random(7)
+        var smooth = 0.0
+        val n = (RATE * seconds).toInt()
+        return ShortArray(n) { i ->
+            val t = i.toDouble() / RATE
+            smooth = smooth * 0.55 + (rnd.nextDouble() * 2 - 1) * 0.45 // soften the hiss into a click
+            val envelope = minOf(1.0, t / 0.001) * exp(-9.0 * t / seconds)
+            (smooth * envelope * level * Short.MAX_VALUE).toInt().coerceIn(-32767, 32767).toShort()
+        }
     }
 
     private fun tone(freq: Double, seconds: Double, square: Boolean = false): ShortArray {

@@ -7,7 +7,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -48,7 +47,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -114,7 +112,7 @@ fun ResetPasswordScreen(user: UserAccount) {
             ) {
                 Column(Modifier.widthIn(max = 440.dp).fillMaxWidth()) {
                     if (!finished) {
-                        Image(painterResource(R.drawable.forensim_badge_dark), contentDescription = null, modifier = Modifier.size(72.dp))
+                        com.forensim.app.core.designsystem.ForensimMark(72.dp)
                         Spacer(Modifier.height(Spacing.lg))
                         Text("Reset your password", style = MaterialTheme.typography.headlineLarge, color = cs.onSurface)
                         Spacer(Modifier.height(Spacing.sm))

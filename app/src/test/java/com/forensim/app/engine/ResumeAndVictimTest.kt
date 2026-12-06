@@ -107,7 +107,7 @@ class ResumeAndVictimTest {
             walkNear(game, ev.bounds.center)
             aimAt(game, ev.bounds.center)
             for (tool in listOf(Tool.MARKER, Tool.CAMERA, Tool.SCALE, ev.type.recommendedCollect)) {
-                game.post(GameAction.SelectTool(tool)); game.post(GameAction.Interact); game.step(0.016f)
+                game.post(GameAction.SelectTool(tool)); game.post(GameAction.Interact); game.step(0.016f); game.snapIfViewfinder()
             }
             game.post(GameAction.Package(ev.id, ev.type.recommendedPackaging.first())); game.step(0.016f)
         }
@@ -137,7 +137,7 @@ class ResumeAndVictimTest {
         walkNear(resumed, last.bounds.center)
         aimAt(resumed, last.bounds.center)
         for (tool in listOf(Tool.MARKER, Tool.CAMERA, Tool.SCALE, last.type.recommendedCollect)) {
-            resumed.post(GameAction.SelectTool(tool)); resumed.post(GameAction.Interact); resumed.step(0.016f)
+            resumed.post(GameAction.SelectTool(tool)); resumed.post(GameAction.Interact); resumed.step(0.016f); resumed.snapIfViewfinder()
         }
         resumed.post(GameAction.Package(last.id, last.type.recommendedPackaging.first())); resumed.step(0.016f)
         assertTrue(resumed.hud.value.allPackaged) // every item packaged: "Submit report" appears beside the bag

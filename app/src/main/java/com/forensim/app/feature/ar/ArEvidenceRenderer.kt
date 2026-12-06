@@ -1,14 +1,11 @@
 package com.forensim.app.feature.ar
 
 import android.content.res.AssetManager
-import android.opengl.GLES11Ext
-import android.opengl.GLES30
 import android.opengl.Matrix
 import android.util.Log
 import com.forensim.app.engine.math.Vec3
 import com.forensim.app.engine.scene.EvidenceType
 import com.google.ar.core.Anchor
-import com.google.ar.core.Coordinates2d
 import com.google.ar.core.Frame
 import com.google.ar.core.Plane
 import com.google.ar.core.Pose
@@ -19,9 +16,6 @@ import com.google.ar.core.exceptions.SessionPausedException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import java.nio.FloatBuffer
 import java.util.concurrent.ConcurrentLinkedQueue
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
@@ -58,14 +52,7 @@ class ArEvidenceRenderer(
     private var viewHeight = 1
     private var geometryDirty = true
 
-    // Camera image background.
-    private var cameraTexture = 0
-    private var bgProgram = 0
-    private var bgPosition = 0
-    private var bgTexCoord = 0
-    private val quadCoords = floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)
-    private val quad: FloatBuffer = floatBuffer(quadCoords)
-    private val quadTex: FloatBuffer = floatBuffer(FloatArray(8))
+    private val background = ArCameraBackground()
 
     private val anchorMatrix = FloatArray(16)
     private val m = FloatArray(16)
@@ -85,19 +72,7 @@ class ArEvidenceRenderer(
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         super.onSurfaceCreated(gl, config)
-        val tex = IntArray(1)
-        GLES30.glGenTextures(1, tex, 0)
-        cameraTexture = tex[0]
-        GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cameraTexture)
-        GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
-        GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
-        GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
-        GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
-        GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0)
-        session.setCameraTextureName(cameraTexture)
-        bgProgram = program(BG_VERTEX, BG_FRAGMENT)
-        bgPosition = GLES30.glGetAttribLocation(bgProgram, "aPosition")
-        bgTexCoord = GLES30.glGetAttribLocation(bgProgram, "aTexCoord")
+        background.onSurfaceCreated(session)
         geometryDirty = true
     }
 
@@ -121,12 +96,7 @@ class ArEvidenceRenderer(
             frame = null; return
         }
         frame = f
-        if (f.hasDisplayGeometryChanged()) {
-            quad.position(0)
-            quadTex.position(0)
-            f.transformCoordinates2d(Coordinates2d.OPENGL_NORMALIZED_DEVICE_COORDINATES, quad,
-                Coordinates2d.TEXTURE_NORMALIZED, quadTex)
-        }
+        background.update(f)
         val camera = f.camera
         if (clearRequested) { anchor?.detach(); anchor = null; clearRequested = false }
 
@@ -179,32 +149,7 @@ class ArEvidenceRenderer(
                 t.trackingState == TrackingState.TRACKING
         }?.hitPose
 
-    override fun drawBackground() {
-        val f = frame ?: return
-        if (f.timestamp == 0L) return // no camera image yet
-        GLES30.glDisable(GLES30.GL_DEPTH_TEST)
-        GLES30.glDisable(GLES30.GL_CULL_FACE)
-        GLES30.glDepthMask(false)
-        GLES30.glUseProgram(bgProgram)
-        // The 3D engine leaves its last vertex array / buffer bound; with one bound, the plain
-        // (client-side) arrays below are refused and nothing is drawn, i.e. a black background.
-        GLES30.glBindVertexArray(0)
-        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
-        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-        GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cameraTexture)
-        quad.position(0); quadTex.position(0)
-        GLES30.glVertexAttribPointer(bgPosition, 2, GLES30.GL_FLOAT, false, 0, quad)
-        GLES30.glVertexAttribPointer(bgTexCoord, 2, GLES30.GL_FLOAT, false, 0, quadTex)
-        GLES30.glEnableVertexAttribArray(bgPosition)
-        GLES30.glEnableVertexAttribArray(bgTexCoord)
-        GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
-        GLES30.glDisableVertexAttribArray(bgPosition)
-        GLES30.glDisableVertexAttribArray(bgTexCoord)
-        GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0)
-        GLES30.glDepthMask(true)
-        GLES30.glEnable(GLES30.GL_DEPTH_TEST)
-        GLES30.glEnable(GLES30.GL_CULL_FACE)
-    }
+    override fun drawBackground() = background.draw(frame)
 
     override fun draw() {
         if (frame?.camera?.trackingState != TrackingState.TRACKING) return
@@ -226,35 +171,5 @@ class ArEvidenceRenderer(
                 drawCylinderModel(inner, floatArrayOf(0.45f, 0.1f, 0.18f), 0.4f)
             }
         }
-    }
-
-    private fun program(vs: String, fs: String): Int {
-        fun compile(kind: Int, src: String) = GLES30.glCreateShader(kind).also {
-            GLES30.glShaderSource(it, src); GLES30.glCompileShader(it)
-        }
-        return GLES30.glCreateProgram().also { p ->
-            GLES30.glAttachShader(p, compile(GLES30.GL_VERTEX_SHADER, vs))
-            GLES30.glAttachShader(p, compile(GLES30.GL_FRAGMENT_SHADER, fs))
-            GLES30.glLinkProgram(p)
-        }
-    }
-
-    private companion object {
-        fun floatBuffer(values: FloatArray): FloatBuffer =
-            ByteBuffer.allocateDirect(values.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(values); position(0) }
-
-        const val BG_VERTEX = """
-attribute vec4 aPosition;
-attribute vec2 aTexCoord;
-varying vec2 vTexCoord;
-void main() { gl_Position = aPosition; vTexCoord = aTexCoord; }
-"""
-        const val BG_FRAGMENT = """
-#extension GL_OES_EGL_image_external : require
-precision mediump float;
-varying vec2 vTexCoord;
-uniform samplerExternalOES uCamera;
-void main() { gl_FragColor = texture2D(uCamera, vTexCoord); }
-"""
     }
 }

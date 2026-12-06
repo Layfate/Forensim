@@ -49,6 +49,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -183,6 +185,8 @@ fun LoadingState(modifier: Modifier = Modifier, label: String = "Loading") {
 @Composable
 fun ErrorState(message: String, onRetry: (() -> Unit)?, modifier: Modifier = Modifier) {
     val offline = message.contains("offline", ignoreCase = true)
+    // "You're offline" pages try again by themselves once the connection is back.
+    if (offline && onRetry != null) OnReconnect(rememberIsOnline(), onRetry)
     EmptyState(
         icon = if (offline) Icons.Outlined.CloudOff else Icons.Outlined.ErrorOutline,
         title = if (offline) "You're offline" else "Something went wrong",
@@ -330,11 +334,54 @@ fun Banner(text: String, tone: Tone = Tone.PRIMARY, icon: ImageVector = Icons.Ou
     }
 }
 
+/**
+ * On pages built from saved content. Shows while the page came from the saved copy or the phone is
+ * offline, and says what still works. [onReconnect] (usually the page's reload) runs when the
+ * connection comes back, so the page refreshes by itself.
+ */
 @Composable
-fun OfflineBanner(fromCache: Boolean) {
-    if (fromCache) {
-        Banner("Showing saved content. You're offline, so changes and graded work are unavailable until you reconnect.",
+fun OfflineBanner(fromCache: Boolean, onReconnect: (() -> Unit)? = null) {
+    val online = rememberIsOnline()
+    if (onReconnect != null) OnReconnect(online, onReconnect)
+    if (fromCache || !online) {
+        Banner(androidx.compose.ui.res.stringResource(com.forensim.app.R.string.offline_banner),
             Tone.ATTENTION, Icons.Outlined.CloudOff, Modifier.padding(bottom = Spacing.sm))
+    }
+}
+
+/** Runs [action] each time the phone goes from offline to online (never on first show). */
+@Composable
+fun OnReconnect(online: Boolean, action: () -> Unit) {
+    val latest by androidx.compose.runtime.rememberUpdatedState(action)
+    var wasOffline by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(!online) }
+    androidx.compose.runtime.LaunchedEffect(online) {
+        if (online && wasOffline) latest()
+        wasOffline = !online
+    }
+}
+
+/**
+ * For pages that only work online (quizzes, class chat, the tutor). Offline it explains why with
+ * [reason] instead of opening the page, and opens the page by itself when the connection is back.
+ * Once open it stays open if the connection drops again, so the page's own saving and error
+ * handling take over (e.g. in the middle of a quiz).
+ */
+@Composable
+fun RequiresConnection(title: String, reason: String, onBack: () -> Unit, content: @Composable () -> Unit) {
+    val online = rememberIsOnline()
+    var opened by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(online) }
+    androidx.compose.runtime.LaunchedEffect(online) { if (online) opened = true }
+    if (opened) {
+        content()
+    } else {
+        ScreenScaffold(title = title, onBack = onBack) { padding ->
+            EmptyState(
+                icon = Icons.Outlined.CloudOff,
+                title = androidx.compose.ui.res.stringResource(com.forensim.app.R.string.offline_title),
+                body = reason + "\n\n" + androidx.compose.ui.res.stringResource(com.forensim.app.R.string.offline_opens_when_online),
+                modifier = Modifier.padding(padding),
+            )
+        }
     }
 }
 

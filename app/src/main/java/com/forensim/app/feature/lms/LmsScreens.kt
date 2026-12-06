@@ -1,5 +1,6 @@
 package com.forensim.app.feature.lms
 
+import com.forensim.app.core.model.scheduleLine
 import androidx.compose.ui.res.stringResource
 import com.forensim.app.R
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
@@ -212,7 +213,7 @@ fun ModulesScreen(openModule: (String) -> Unit) {
     ScreenScaffold(title = stringResource(R.string.title_classes)) { padding ->
         LoadContent(vm.state, vm::load, Modifier.padding(padding)) { cat, fromCache ->
             WorkspaceList(Modifier.padding(padding)) {
-                item("offline") { OfflineBanner(fromCache) }
+                item("offline") { OfflineBanner(fromCache, vm::load) }
                 if (!fromCache) item("join") { JoinSubjectClassCard(vm, compact = cat.subjects.isNotEmpty()) }
                 vm.message?.let { m -> item("message") { Spacer(Modifier.height(Spacing.sm)); Banner(m, Tone.SUCCESS) } }
                 if (cat.subjects.isEmpty()) {
@@ -236,7 +237,7 @@ fun ModulesScreen(openModule: (String) -> Unit) {
                             progress = if (s.pending) null else (if (visible.isEmpty()) 0f else done / visible.size.toFloat()) to "$done/${visible.size} done",
                             onClick = { if (s.pending) vm.message = "Your professor has not approved your request yet." else openModule(s.moduleId) },
                             // The professor's class color and cover photo.
-                            tint = com.forensim.app.feature.classes.classTint(com.forensim.app.feature.classes.ClassColor.from(s.color)),
+                            color = com.forensim.app.feature.classes.ClassColor.from(s.color),
                             coverPath = s.coverPath,
                             code = s.joinCode, shareCode = false,
                         )
@@ -300,6 +301,8 @@ fun ModuleDetailScreen(
     val vm = appViewModel(key = "catalog") { CatalogViewModel(it) }
     val module = (vm.state as? Load.Ready)?.data?.modules?.firstOrNull { it.id == moduleId }
     var showQuizzes by androidx.compose.runtime.saveable.rememberSaveable(moduleId) { mutableStateOf(false) }
+    // Inside Quizzes: Graded or Practice. Null until the student picks, so it can default sensibly.
+    var gradedPick by androidx.compose.runtime.saveable.rememberSaveable(moduleId) { mutableStateOf<Boolean?>(null) }
     ScreenScaffold(title = module?.let { "Module ${it.position}" } ?: "Module", onBack = onBack) { padding ->
         LoadContent(vm.state, vm::load, Modifier.padding(padding)) { cat, fromCache ->
             val m = cat.modules.firstOrNull { it.id == moduleId }
@@ -310,7 +313,7 @@ fun ModuleDetailScreen(
             WorkspaceList(Modifier.padding(padding)) {
                 item {
                     ReadableColumn {
-                        OfflineBanner(fromCache)
+                        OfflineBanner(fromCache, vm::load)
                         FeaturePanel(m.title, m.summary, com.forensim.app.core.designsystem.moduleIcon(m.slug),
                             category = "Module ${m.position}")
 
@@ -374,14 +377,26 @@ fun ModuleDetailScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                             }
                         } else {
-                            // Two groups: graded quizzes first (they count), then practice.
+                            // Graded | Practice switch. Starts on Graded (they count) unless the class only has practice.
                             val (gradedQuizzes, practiceQuizzes) = quizzes.partition { it.isGraded }
-                            listOf("Graded quizzes" to gradedQuizzes, "Practice quizzes" to practiceQuizzes).filter { it.second.isNotEmpty() }.forEach { (heading, group) ->
-                            SectionHeader("$heading (${group.size})")
+                            val graded = gradedPick ?: gradedQuizzes.isNotEmpty()
+                            val group = if (graded) gradedQuizzes else practiceQuizzes
+                            com.forensim.app.core.designsystem.QuizKindTabs(
+                                graded = graded, gradedCount = gradedQuizzes.size, practiceCount = practiceQuizzes.size,
+                                onSelect = { gradedPick = it }, modifier = Modifier.padding(top = Spacing.md, bottom = Spacing.sm),
+                            )
+                            if (group.isEmpty()) {
+                                Box(Modifier.fillMaxWidth().padding(vertical = 64.dp), contentAlignment = Alignment.Center) {
+                                    Text(if (graded) "No graded quizzes yet." else "No practice quizzes yet.", style = MaterialTheme.typography.bodyLarge,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                                }
+                            }
+                            run {
                             Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
                                 group.forEach { q ->
                                     val mine = cat.attempts.filter { it.quizId == q.id }
-                                    val best = mine.filter { it.score != null }.maxByOrNull { it.score!! }
+                                    val taken = mine.filter { it.status == "submitted" && it.score != null }.maxByOrNull { it.score!! }
+                                    val inProgress = mine.any { it.status == "in_progress" }
                                     ForensimCard(onClick = { openQuiz(q.id) }) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Column(Modifier.weight(1f)) {
@@ -389,9 +404,12 @@ fun ModuleDetailScreen(
                                                 Text(
                                                     if (q.isGraded) buildString {
                                                         q.timeLimitSeconds?.let { append("${it / 60} min · ") }
-                                                        append(q.maxAttempts?.let { "${mine.size}/$it attempts used" } ?: "${mine.size} attempts")
-                                                        best?.let { append(" · best ${it.score!!.outOf(it.maxScore)}") }
-                                                    } else "Instant feedback, not graded",
+                                                        when {
+                                                            taken != null -> append("Taken · score ${taken.score!!.outOf(taken.maxScore)}")
+                                                            inProgress -> append("In progress")
+                                                            else -> append(q.scheduleLine() ?: "Open now")
+                                                        }
+                                                    } else listOfNotNull("Instant feedback, not graded", q.scheduleLine()).joinToString(" · "),
                                                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 )
                                             }
@@ -438,7 +456,7 @@ fun LessonScreen(lessonId: String, onBack: () -> Unit, openTutor: (String) -> Un
             Box(Modifier.fillMaxSize().padding(padding)) {
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = Spacing.md)) {
                     ReadableColumn {
-                        OfflineBanner(fromCache)
+                        OfflineBanner(fromCache, vm::load)
                         PageIntro(
                             title = lesson.title,
                             category = module?.let { "Module ${it.position} · ${it.title}" },
@@ -523,7 +541,7 @@ private fun PdfLesson(
                         pdf,
                         header = {
                             item("intro") {
-                                OfflineBanner(fromCache)
+                                OfflineBanner(fromCache, vm::load)
                                 PageIntro(
                                     title = lesson.title,
                                     category = module?.let { "Module ${it.position} · ${it.title}" },

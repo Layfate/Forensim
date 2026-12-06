@@ -15,7 +15,13 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 private val MARKER_YELLOW = floatArrayOf(0.98f, 0.8f, 0.12f)
+private val MARKER_INK = floatArrayOf(0.05f, 0.05f, 0.05f)
+private val SCALE_WHITE = floatArrayOf(0.94f, 0.94f, 0.92f)
+private val SCALE_INK = floatArrayOf(0.06f, 0.06f, 0.06f)
 private val CLIPBOARD = floatArrayOf(0.85f, 0.82f, 0.74f)
+
+/** Seven-segment layout (a b c d e f g) for digits 0-9. */
+private val SEGMENTS = arrayOf("abcdef", "bc", "abged", "abgcd", "fgbc", "afgcd", "afgedc", "abc", "abcdefg", "abcdfg")
 
 /**
  * Renders the playable scene and drives the game loop on the GL thread. With [assets], the room,
@@ -35,10 +41,21 @@ class GameRenderer(private val game: SimulationGame, assets: AssetManager? = nul
         }
 
     override fun fieldOfView(): Float {
-        val half = Math.toRadians(horizontalFovDegrees / 2.0)
+        // Viewfinder: the zoomed angle, exactly as the framing check computes it (no clamping).
+        val zoomed = viewfinderZoom > 0f
+        val horizontal = if (zoomed) horizontalFovDegrees / viewfinderZoom else horizontalFovDegrees
+        val half = Math.toRadians(horizontal / 2.0)
         val vertical = Math.toDegrees(2 * kotlin.math.atan(kotlin.math.tan(half) / aspect.coerceAtLeast(0.1f))).toFloat()
-        return vertical.coerceIn(40f, 80f)
+        return if (zoomed) vertical.coerceAtLeast(2f) else vertical.coerceIn(40f, 80f)
     }
+
+    /** Zoom while the camera viewfinder is open; 0 when it is closed. */
+    private var viewfinderZoom = 0f
+
+    /** When each marker number first appeared, for its drop-in animation. */
+    private val markerSeen = HashMap<Int, Float>()
+    private val m4 = FloatArray(16)
+    private val seg = FloatArray(16)
 
     /**
      * The player's eye stays at least a body radius (0.28 m) from walls and furniture, and the fog
@@ -79,7 +96,11 @@ class GameRenderer(private val game: SimulationGame, assets: AssetManager? = nul
 
     override fun update(dt: Float) {
         time += dt
+        game.input.viewAspect = aspect
+        game.input.horizontalFov = horizontalFovDegrees
         game.step(dt)
+        val zoom = if (game.photoActive) game.input.photoZoom.coerceIn(1f, 8f) else 0f
+        if (zoom != viewfinderZoom) { viewfinderZoom = zoom; invalidateProjection() }
         val eye = game.player.eye
         setCamera(eye, eye + game.player.forward)
     }
@@ -119,8 +140,58 @@ class GameRenderer(private val game: SimulationGame, assets: AssetManager? = nul
             val b = ev.bounds
             if (!drawModel(ModelPaths.evidence(ev.type), b.center.x, b.min.y, b.center.z, emissive, ev.yawDeg)) drawEvidence(ev.type, b, emissive)
         }
-        for (m in snap.markers) {
-            drawBox(m.bounds, MARKER_YELLOW, 0.15f)
+        for (m in snap.markers) drawMarker(m)
+        for (part in snap.scale) drawBox(part.box, if (part.dark) SCALE_INK else SCALE_WHITE, if (part.dark) 0f else 0.12f)
+    }
+
+    /**
+     * A yellow A-frame evidence tent with its number on both faces. New markers drop in with a
+     * small bounce (markers restored at the start of a run just appear).
+     */
+    private fun drawMarker(m: com.forensim.app.engine.MarkerPlacement) {
+        val born = markerSeen.getOrPut(m.number) { if (time < 0.5f) -10f else time }
+        val t = ((time - born) / 0.45f).coerceIn(0f, 1f)
+        // Falls from 25 cm, then one small bounce.
+        val drop = if (t >= 1f) 0f else if (t < 0.6f) 0.25f * (1f - (t / 0.6f) * (t / 0.6f))
+            else 0.03f * sin(((t - 0.6f) / 0.4f) * Math.PI.toFloat())
+        val b = m.bounds
+        val height = b.size.y
+        val width = b.size.x
+        val lean = 18f
+        val slope = height / cos(Math.toRadians(lean.toDouble())).toFloat()
+        val digits = m.number.toString().take(2)
+        for (side in intArrayOf(1, -1)) {
+            Matrix.setIdentityM(m4, 0)
+            Matrix.translateM(m4, 0, b.center.x, b.min.y + height + drop, b.center.z)
+            Matrix.rotateM(m4, 0, -side * lean, 1f, 0f, 0f) // bottom edge swings out to this side
+            // Plate hanging down from the ridge.
+            System.arraycopy(m4, 0, seg, 0, 16)
+            Matrix.translateM(seg, 0, 0f, -slope / 2f, 0f)
+            Matrix.scaleM(seg, 0, width, slope, 0.004f)
+            drawCubeModel(seg, MARKER_YELLOW, 0.15f)
+            // Number on the outer face (mirrored on the back so it reads correctly from there).
+            val cellW = if (digits.length == 1) width * 0.42f else width * 0.34f
+            val cellH = slope * 0.5f
+            val stroke = cellH * 0.13f
+            digits.forEachIndexed { i, ch ->
+                val offset = if (digits.length == 1) 0f else (i - 0.5f) * cellW * 1.25f
+                val cx = offset * side
+                SEGMENTS[ch - '0'].forEach { sname ->
+                    val (sx, sy, w, h) = when (sname) {
+                        'a' -> listOf(0f, cellH / 2, cellW, stroke)
+                        'b' -> listOf(cellW / 2, cellH / 4, stroke, cellH / 2)
+                        'c' -> listOf(cellW / 2, -cellH / 4, stroke, cellH / 2)
+                        'd' -> listOf(0f, -cellH / 2, cellW, stroke)
+                        'e' -> listOf(-cellW / 2, -cellH / 4, stroke, cellH / 2)
+                        'f' -> listOf(-cellW / 2, cellH / 4, stroke, cellH / 2)
+                        else -> listOf(0f, 0f, cellW, stroke)
+                    }
+                    System.arraycopy(m4, 0, seg, 0, 16)
+                    Matrix.translateM(seg, 0, cx + sx * side, -slope * 0.52f + sy, side * 0.0028f)
+                    Matrix.scaleM(seg, 0, w, h, 0.0012f)
+                    drawCubeModel(seg, MARKER_INK)
+                }
+            }
         }
     }
 }

@@ -1,12 +1,6 @@
 package com.forensim.app.feature.ar
 
-import android.content.Context
-import android.hardware.Sensor
-import android.hardware.SensorEvent
-import android.hardware.SensorEventListener
-import android.hardware.SensorManager
 import android.opengl.GLSurfaceView
-import android.view.Surface
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
@@ -52,8 +46,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.forensim.app.core.designsystem.OutlinedButton
 import com.forensim.app.core.designsystem.Spacing
@@ -61,7 +53,7 @@ import com.forensim.app.engine.scene.EvidenceType
 
 /** Lens data of the bound camera, for measuring the marker (null if the phone doesn't publish it). */
 @androidx.annotation.OptIn(androidx.camera.camera2.interop.ExperimentalCamera2Interop::class)
-private fun lensInfo(camera: androidx.camera.core.Camera): LensInfo? = runCatching {
+internal fun lensInfo(camera: androidx.camera.core.Camera): LensInfo? = runCatching {
     val info = androidx.camera.camera2.interop.Camera2CameraInfo.from(camera.cameraInfo)
     @Suppress("UNCHECKED_CAST")
     LensInfo.from { key -> info.getCameraCharacteristic(key as android.hardware.camera2.CameraCharacteristics.Key<Any>) }
@@ -76,7 +68,6 @@ private fun lensInfo(camera: androidx.camera.core.Camera): LensInfo? = runCatchi
 internal fun CameraView(type: EvidenceType, onSelect: (EvidenceType) -> Unit, fullArMissing: Boolean) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val lifecycle = lifecycleOwner.lifecycle
     // The camera image is drawn inside the 3D view (one opaque picture), not under it.
     val feed = remember { CameraFeed(context) }
     val renderer = remember { CameraViewRenderer(type, context.assets, feed) }
@@ -92,6 +83,9 @@ internal fun CameraView(type: EvidenceType, onSelect: (EvidenceType) -> Unit, fu
     val labelPoint by renderer.labelPoint.collectAsState()
     // The evidence file opened from the "INSPECT …" tag (null = closed).
     var fileOpen by remember { mutableStateOf<EvidenceType?>(null) }
+    // The evidence file stands in the scene above the specimen; a new specimen closes it.
+    LaunchedEffect(type) { fileOpen = null }
+    EvidenceFileInScene(renderer, fileOpen, onClose = { fileOpen = null })
     val markerAvailable = remember { MarkerTracker.available }
 
     // The camera follows this screen's lifecycle (CameraX stops it when the screen closes).
@@ -161,7 +155,7 @@ internal fun CameraView(type: EvidenceType, onSelect: (EvidenceType) -> Unit, fu
             ),
         )
 
-        if (fileOpen == null) EvidenceCallout(labelPoint, type, onOpen = { fileOpen = type })
+        EvidenceCallout(labelPoint, type, open = fileOpen != null, onOpen = { fileOpen = if (fileOpen == null) type else null })
 
         val glassButton = ButtonDefaults.outlinedButtonColors(containerColor = Color.Black.copy(alpha = 0.5f), contentColor = Color.White)
         SpecimenSwitcher(type, swipe, Modifier.align(Alignment.TopCenter).padding(top = Spacing.md), below = {
@@ -208,50 +202,8 @@ internal fun CameraView(type: EvidenceType, onSelect: (EvidenceType) -> Unit, fu
                 }
             }
         }
-        EvidenceFile(fileOpen, onClose = { fileOpen = null })
     }
 
     // Rotation sensor and the 3D layer run only while the screen is visible.
-    DisposableEffect(lifecycle, surface) {
-        val sm = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
-        val sensor = sm.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR) ?: sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
-        val raw = FloatArray(9)
-        val out = FloatArray(9)
-        val listener = object : SensorEventListener {
-            override fun onSensorChanged(event: SensorEvent) {
-                SensorManager.getRotationMatrixFromVector(raw, event.values)
-                // Phone axes as the screen shows them (landscape swaps x and y).
-                val (ax, ay) = when (displayRotation(context)) {
-                    Surface.ROTATION_90 -> SensorManager.AXIS_Y to SensorManager.AXIS_MINUS_X
-                    Surface.ROTATION_180 -> SensorManager.AXIS_MINUS_X to SensorManager.AXIS_MINUS_Y
-                    Surface.ROTATION_270 -> SensorManager.AXIS_MINUS_Y to SensorManager.AXIS_X
-                    else -> SensorManager.AXIS_X to SensorManager.AXIS_Y
-                }
-                SensorManager.remapCoordinateSystem(raw, ax, ay, out)
-                renderer.onRotation(out)
-            }
-            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
-        }
-        fun start() {
-            sensor?.let { sm.registerListener(listener, it, SensorManager.SENSOR_DELAY_GAME) }
-            surface?.onResume()
-        }
-        fun stop() {
-            sm.unregisterListener(listener)
-            surface?.onPause()
-        }
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> start()
-                Lifecycle.Event.ON_PAUSE -> stop()
-                else -> Unit
-            }
-        }
-        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) start()
-        lifecycle.addObserver(observer)
-        onDispose {
-            lifecycle.removeObserver(observer)
-            stop()
-        }
-    }
+    RotationSensorEffect(surface, renderer::onRotation)
 }

@@ -38,6 +38,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -47,7 +50,6 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.TextUnitType
 import androidx.compose.ui.unit.dp
 import com.forensim.app.core.designsystem.ForensimCard
-import com.forensim.app.core.designsystem.IconTile
 import com.forensim.app.core.designsystem.Spacing
 import com.forensim.app.core.designsystem.StatusChip
 import com.forensim.app.core.designsystem.Tone
@@ -55,8 +57,9 @@ import com.forensim.app.core.designsystem.moduleIcon
 import kotlinx.coroutines.delay
 
 /**
- * Large subject class card shared by the professor and student Classes tabs: a tinted header with
- * the subject icon and title, then details, small stat chips and an optional progress bar.
+ * Large subject class card shared by the professor and student Classes tabs: a banner in the
+ * class's colour (gradient, line art and grain, or the professor's cover photo) with the section
+ * tag, status and title, then the details on the plain card: class code, stat chips, progress.
  */
 @Composable
 fun SubjectClassCard(
@@ -70,43 +73,42 @@ fun SubjectClassCard(
     code: String? = null,
     status: Pair<String, Tone>? = null,
     progress: Pair<Float, String>? = null,
-    /** Small caps line above the title; defaults to "SUBJECT n". */
+    /** Small tag on the banner; defaults to "SUBJECT n". */
     label: String? = null,
-    /** Card tint; defaults to the theme's subject tint. */
-    tint: androidx.compose.ui.graphics.Color? = null,
-    /** The professor's cover photo, shown as a banner across the top of the card. */
+    /** The professor's class colour: the banner's gradient. */
+    color: ClassColor = ClassColor.DEFAULT,
+    /** The professor's cover photo, shown in the banner instead of the colour. */
     coverPath: String? = null,
     /** Show a share button beside the class code (off on the student's cards). */
     shareCode: Boolean = true,
 ) {
+    val cs = MaterialTheme.colorScheme
+    val banner = bannerColors(color)
+    val dark = cs.surface.luminance() < 0.5f
     ForensimCard(modifier = modifier, onClick = onClick, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
-      // One frame across the whole card: the professor's cover photo, or else the class tint.
-      ClassCardBackground(coverPath, tint ?: classTint(ClassColor.DEFAULT)) { colors ->
-        // Header
-        Box(
-            Modifier.fillMaxWidth()
-                .padding(start = Spacing.md, end = Spacing.md, top = 12.dp, bottom = 10.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                IconTile(moduleIcon(slug), size = 52.dp, container = colors.inner, content = colors.content)
-                Column(Modifier.weight(1f)) {
-                    Text((label ?: "Subject $subjectNumber").uppercase(), style = MaterialTheme.typography.labelMedium,
-                        color = colors.label, fontWeight = FontWeight.SemiBold,
-                        letterSpacing = TextUnit(0.1f, TextUnitType.Em))
-                    Text(title, style = MaterialTheme.typography.titleLarge, color = colors.content,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis)
-                }
-                status?.let { (text, tone) -> StatusChip(text, tone) }
+        ClassBanner(color, patternKey = code ?: "$slug$title", coverPath = coverPath) {
+            Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                BannerTag(label ?: "Subject $subjectNumber")
+                Spacer(Modifier.weight(1f))
+                status?.let { (text, tone) -> BannerPill(text, tone) }
             }
+            // The subject's icon, large and faint, behind the title's end.
+            Icon(moduleIcon(slug), contentDescription = null, tint = Color.White.copy(alpha = 0.22f),
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = 12.dp).size(44.dp))
+            Text(title, color = Color.White, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
+                maxLines = 2, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.align(Alignment.BottomStart).padding(start = Spacing.md, end = 72.dp, bottom = 12.dp))
         }
         val hasBody = !subtitle.isNullOrBlank() || code != null || stats.isNotEmpty() || progress != null
-        if (hasBody) Column(Modifier.fillMaxWidth().padding(start = Spacing.md, end = Spacing.md, bottom = 12.dp)) {
+        if (hasBody) Column(Modifier.fillMaxWidth().padding(start = Spacing.md, end = Spacing.md, top = 12.dp, bottom = 12.dp)) {
             subtitle?.takeIf { it.isNotBlank() }?.let {
-                Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.variant)
+                Text(it, style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(Spacing.sm))
             }
             if (code != null) {
-                ClassCodeRow(code, container = colors.inner, contentColor = colors.content, labelColor = colors.variant, share = shareCode)
+                // The code box carries a faint wash of the class colour.
+                ClassCodeRow(code, container = banner.deep.copy(alpha = if (dark) 0.22f else 0.07f).compositeOver(cs.surfaceContainerHigh),
+                    share = shareCode)
                 if (stats.isNotEmpty()) Spacer(Modifier.height(Spacing.sm))
             }
             if (stats.isNotEmpty()) {
@@ -117,22 +119,21 @@ fun SubjectClassCard(
             progress?.let { (fraction, label) ->
                 Spacer(Modifier.height(Spacing.md))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Progress", style = MaterialTheme.typography.labelLarge, color = colors.content, modifier = Modifier.weight(1f))
-                    Text(label, style = MaterialTheme.typography.labelLarge, color = colors.variant)
+                    Text("Progress", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                    Text(label, style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant)
                 }
                 Spacer(Modifier.height(6.dp))
                 LinearProgressIndicator(
                     progress = { fraction.coerceIn(0f, 1f) },
                     modifier = Modifier.fillMaxWidth().height(8.dp).clip(androidx.compose.foundation.shape.CircleShape),
-                    color = colors.content,
-                    trackColor = colors.track,
+                    color = if (dark) banner.light else banner.deep,
+                    trackColor = cs.surfaceContainerHighest,
                     strokeCap = androidx.compose.ui.graphics.StrokeCap.Round,
                     gapSize = 0.dp,
                     drawStopIndicator = {},
                 )
             }
         }
-      }
     }
 }
 

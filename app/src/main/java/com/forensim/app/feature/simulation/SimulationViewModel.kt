@@ -99,6 +99,9 @@ class SimulationViewModel(private val c: AppContainer, val source: SimSource, pr
     private var autosave: Job? = null
     private var lastSavedEvents = -1
 
+    /** The briefing this run started from (title, category line), kept for the case report header. */
+    var brief: SimBrief? = null; private set
+
     // Case report conclusion (professor cases only).
     var conclusionType by mutableStateOf<String?>(null)
     var conclusionEvidence by mutableStateOf<Set<String>>(emptySet())
@@ -109,7 +112,7 @@ class SimulationViewModel(private val c: AppContainer, val source: SimSource, pr
         stage = SimStage.Loading
         viewModelScope.launch {
             stage = try {
-                SimStage.Briefing(brief())
+                SimStage.Briefing(brief().also { brief = it })
             } catch (e: ApiException) {
                 SimStage.Failed(e.message)
             }
@@ -243,9 +246,12 @@ class SimulationViewModel(private val c: AppContainer, val source: SimSource, pr
         super.onCleared()
     }
 
-    fun resume() {
-        val r = stage as? SimStage.Report ?: return
-        if (!r.game.hud.value.reportSubmitted) stage = SimStage.Playing(r.game)
+    /** Report page → back into the 3D scene. False when there is no scene to go back to (report already submitted). */
+    fun resume(): Boolean {
+        val r = stage as? SimStage.Report ?: return false
+        if (r.game.hud.value.reportSubmitted) return false
+        stage = SimStage.Playing(r.game)
+        return true
     }
 
     /** "Finish part" in a training run: record it on the server and show what unlocks next. */

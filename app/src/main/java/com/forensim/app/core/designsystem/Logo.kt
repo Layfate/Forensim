@@ -25,16 +25,18 @@ import androidx.compose.ui.unit.sp
 import com.forensim.app.R
 
 /**
- * The ForenSim mark: a white detective stencil in a dark circle, so it sits at the same shape as
- * a profile avatar. The same badge is used in both themes; on the dark theme a faint hairline
- * ring keeps the dark circle from melting into the near-black page.
+ * The ForenSim mark, shaped like a profile avatar. Dark theme: white detective in a dark circle.
+ * Light theme: black detective in a white circle. A faint hairline ring keeps the circle from
+ * melting into the page in either theme.
  */
 @Composable
 fun ForensimMark(size: Dp, modifier: Modifier = Modifier) {
-    val darkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val ring = if (darkTheme) Modifier.border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), CircleShape) else Modifier
+    val cs = MaterialTheme.colorScheme
+    val darkTheme = cs.background.luminance() < 0.5f
+    val ring = if (darkTheme) Modifier.border(1.dp, cs.outline.copy(alpha = 0.6f), CircleShape)
+        else Modifier.border(1.dp, cs.outlineVariant, CircleShape)
     Image(
-        painter = painterResource(R.drawable.forensim_badge_dark),
+        painter = painterResource(if (darkTheme) R.drawable.forensim_badge_dark else R.drawable.forensim_badge_light),
         contentDescription = null,
         modifier = modifier.size(size).then(ring),
     )

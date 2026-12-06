@@ -152,7 +152,28 @@ fun GameScreen(game: SimulationGame, onFinish: () -> Unit, onTrainingFinish: (()
     val guidedTool = (hud.guide as? com.forensim.app.engine.GuideTarget.ToolChip)?.tool
 
     ImmersiveLandscape()
-    BackHandler { panel = if (panel == null) "pause" else null }
+    val photo = hud.photo
+    BackHandler {
+        when {
+            photo != null -> game.post(GameAction.CancelPhoto)
+            else -> panel = if (panel == null) "pause" else null
+        }
+    }
+    val assets = LocalContext.current.assets
+    val renderer = remember(game) { GameRenderer(game, assets) }
+
+    // Viewfinder zoom: starts at 1x each time the camera opens.
+    var zoom by remember { mutableStateOf(1f) }
+    LaunchedEffect(photo != null) {
+        zoom = 1f
+        game.input.photoZoom = 1f
+        // Stop walking: the joystick isn't there while looking through the camera.
+        game.input.moveX = 0f; game.input.moveY = 0f
+    }
+    var flash by remember { mutableStateOf(0) }
+    // One shot at a time: the shutter waits for the game to judge the last photo.
+    var awaitingShot by remember { mutableStateOf(false) }
+    LaunchedEffect(hud.lastShot?.id) { awaitingShot = false }
 
     // Sound effect + vibration for each coaching message (Settings > Sound).
     val appContext = LocalContext.current.applicationContext
@@ -180,7 +201,37 @@ fun GameScreen(game: SimulationGame, onFinish: () -> Unit, onTrainingFinish: (()
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        GameSurface(game, controls.graphics, controls.fieldOfView)
+        GameSurface(renderer, controls.graphics, controls.fieldOfView)
+
+        if (photo != null) {
+            PhotoViewfinder(
+                photo = photo,
+                zoom = zoom,
+                onZoom = { z -> zoom = z; game.input.photoZoom = z },
+                onLook = { dx, dy ->
+                    // Finer aim when zoomed in, like a real lens.
+                    val k = 0.0042f * controls.lookSensitivity / zoom
+                    game.input.addLook(dx * k, (if (controls.invertY) dy else -dy) * k)
+                },
+                shutterEnabled = !awaitingShot,
+                onShutter = {
+                    awaitingShot = true
+                    flash++
+                    if (sound.effects) sfx.play(com.forensim.app.engine.audio.Sfx.SHUTTER, sound.volume)
+                    if (sound.vibration) sfx.vibrate(com.forensim.app.engine.audio.Sfx.SHUTTER)
+                    renderer.captureNextFrame { bmp ->
+                        val out = java.io.ByteArrayOutputStream()
+                        bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, out)
+                        bmp.recycle()
+                        game.post(GameAction.TakePhoto(out.toByteArray()))
+                    }
+                },
+                onClose = { game.post(GameAction.CancelPhoto) },
+                leftHanded = controls.leftHanded,
+            )
+            CoachToast(hud, Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(top = 96.dp))
+            ShutterFlash(flash)
+        } else {
 
         // Touch layers: movement on one half, look on the other (swapped for left-handed play).
         Row(Modifier.fillMaxSize()) {
@@ -276,6 +327,12 @@ fun GameScreen(game: SimulationGame, onFinish: () -> Unit, onTrainingFinish: (()
         // Training guide arrow (Parts 1-2): points at the next thing to do, in the scene or inside
         // the open menu / inventory.
         hud.guide?.let { GuideOverlay(game, it, anchors, controls.fieldOfView, panel) }
+        }
+
+        // The photo just taken, like a print, on the side away from the shutter.
+        val shot = hud.lastShot
+        PhotoPrint(shot, shot?.let { game.photoOf(it.evidenceId, it.kind) },
+            Modifier.align(if (controls.leftHanded) Alignment.CenterEnd else Alignment.CenterStart).safeDrawingPadding().padding(Spacing.md))
     }
 }
 
@@ -304,10 +361,8 @@ private fun ImmersiveLandscape() {
 }
 
 @Composable
-private fun GameSurface(game: SimulationGame, quality: GraphicsQuality, fieldOfView: Float) {
+private fun GameSurface(renderer: GameRenderer, quality: GraphicsQuality, fieldOfView: Float) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val assets = LocalContext.current.assets
-    val renderer = remember(game) { GameRenderer(game, assets) }
     var surface by remember { mutableStateOf<GLSurfaceView?>(null) }
     val renderScale by rememberUpdatedState(quality.renderScale)
     SideEffect { renderer.horizontalFovDegrees = fieldOfView }
@@ -456,7 +511,7 @@ private fun StatusPanel(mode: SimMode, hud: HudState, modifier: Modifier) {
 }
 
 @Composable
-private fun CoachToast(hud: HudState, modifier: Modifier) {
+internal fun CoachToast(hud: HudState, modifier: Modifier) {
     val msg = hud.coach
     var visible by remember { mutableStateOf(false) }
     val reduced = LocalReducedMotion.current

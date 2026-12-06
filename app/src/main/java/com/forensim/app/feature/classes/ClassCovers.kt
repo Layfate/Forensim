@@ -26,6 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -162,53 +163,4 @@ fun rememberClassCover(path: String?): ImageBitmap? {
         if (path != null && image == null) image = ClassCovers.load(context, client, path)
     }
     return image
-}
-
-/** Colors for what sits on a class card: white on a cover photo, the theme's on a plain tint. */
-@Immutable
-data class ClassCardColors(
-    val content: Color,
-    val variant: Color,
-    val label: Color,
-    /** Background for pieces inside the card (icon tile, class code box). */
-    val inner: Color,
-    val track: Color,
-    val onPhoto: Boolean,
-)
-
-/**
- * The class card's frame: the professor's cover photo filling the whole card under a dark scrim,
- * or the plain class tint when there is no photo (or while it loads). [content] gets the colors
- * to draw with, so text stays readable on either.
- */
-@Composable
-fun ClassCardBackground(
-    coverPath: String?,
-    tint: Color,
-    modifier: Modifier = Modifier,
-    content: @Composable ColumnScope.(ClassCardColors) -> Unit,
-) {
-    val cs = MaterialTheme.colorScheme
-    val cover = rememberClassCover(coverPath)
-    val colors = if (cover != null) {
-        ClassCardColors(
-            content = Color.White, variant = Color.White.copy(alpha = 0.82f), label = Color.White.copy(alpha = 0.9f),
-            inner = Color.Black.copy(alpha = 0.34f), track = Color.White.copy(alpha = 0.3f), onPhoto = true,
-        )
-    } else {
-        ClassCardColors(
-            content = cs.onSurface, variant = cs.onSurfaceVariant, label = cs.onPrimaryContainer,
-            inner = classInnerTint(tint), track = cs.surfaceContainerHighest, onPhoto = false,
-        )
-    }
-    Box(modifier.fillMaxWidth().background(tint)) {
-        if (cover != null) {
-            Image(cover, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
-            // Darker toward the bottom, where the code and stats sit.
-            Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.30f), Color.Black.copy(alpha = 0.62f)))))
-        }
-        CompositionLocalProvider(LocalContentColor provides colors.content) {
-            Column(Modifier.fillMaxWidth()) { content(colors) }
-        }
-    }
 }

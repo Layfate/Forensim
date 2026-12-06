@@ -12,6 +12,10 @@ import com.forensim.app.engine.scene.EvidenceType
  * given base matrix (its resting point, y up), turned by [yawDeg] and enlarged by [scale], with a
  * 10 cm scale bar in front of it like a forensic photo scale. [show] swaps the specimen (swiping
  * through a category) without restarting the camera; its model loads on first use.
+ *
+ * [showFile] stands the specimen's evidence file in the scene as a hologram card ([HoloCard])
+ * above it, turned to face the phone and joined to the item by a glowing line: part of the AR
+ * view, not a panel on the screen.
  */
 abstract class SpecimenRenderer(type: EvidenceType, private val assets: AssetManager) : GlesRenderer(assets) {
     private class Current(val type: EvidenceType, val path: String, val bounds: FloatArray?) {
@@ -45,10 +49,77 @@ abstract class SpecimenRenderer(type: EvidenceType, private val assets: AssetMan
      */
     val labelPoint: kotlinx.coroutines.flow.StateFlow<ScreenPoint?> = _labelPoint
 
+    private val card = HoloCard()
+    private val cardModel = FloatArray(16)
+    private val invView = FloatArray(16)
+    private val viewProj = FloatArray(16)
+    private val seg = FloatArray(16)
+    private var cardPlaced = false
+    private var top = com.forensim.app.engine.math.Vec3.ZERO
+
+    /** Show the evidence file card (a [HoloCardArt] bitmap; it is recycled after upload), or hide it with null. */
+    fun showFile(bitmap: android.graphics.Bitmap?) = card.show(bitmap)
+
+    override fun onSurfaceCreated(gl: javax.microedition.khronos.opengles.GL10?, config: javax.microedition.khronos.egl.EGLConfig?) {
+        super.onSurfaceCreated(gl, config)
+        card.onGlCreated()
+    }
+
     override fun onDrawFrame(gl: javax.microedition.khronos.opengles.GL10?) {
         drawnThisFrame = false
+        cardPlaced = false
         super.onDrawFrame(gl)
         if (!drawnThisFrame) _labelPoint.value = null
+    }
+
+    override fun drawOverlay() {
+        if (!cardPlaced) return
+        Matrix.multiplyMM(viewProj, 0, projection, 0, view, 0)
+        card.draw(viewProj, cardModel)
+    }
+
+    /**
+     * Places the card above the specimen's top ([top], world), facing the phone with its text
+     * upright, and draws the line from the item up to it.
+     */
+    private fun placeCard() {
+        if (!card.visible || !Matrix.invertM(invView, 0, view, 0)) return
+        val cam = com.forensim.app.engine.math.Vec3(invView[12], invView[13], invView[14])
+        val toCam = cam - top
+        if (toCam.length() < 1e-4f) return
+        val n = toCam.normalized()
+        val worldUp = com.forensim.app.engine.math.Vec3(0f, 1f, 0f)
+        var r = com.forensim.app.engine.math.Vec3(worldUp.y * n.z - worldUp.z * n.y, worldUp.z * n.x - worldUp.x * n.z, worldUp.x * n.y - worldUp.y * n.x)
+        // Looking straight down: use the phone's own right-hand direction.
+        r = if (r.length() < 0.15f) com.forensim.app.engine.math.Vec3(invView[0], invView[1], invView[2]).normalized() else r.normalized()
+        val u = com.forensim.app.engine.math.Vec3(n.y * r.z - n.z * r.y, n.z * r.x - n.x * r.z, n.x * r.y - n.y * r.x)
+        val width = (extent * scale * 1.4f).coerceIn(0.14f, 0.42f)
+        val height = width * card.heightPerWidth
+        val gap = width * 0.14f
+        val center = top + u * (gap + height / 2f)
+        HoloCard.model(cardModel, center, r, u, width, card.heightPerWidth)
+        // Leader: a thin glowing bar from the item to the bottom of the card, and a dot on the item.
+        val foot = center - u * (height / 2f)
+        val d = foot - top
+        val len = d.length()
+        if (len > 1e-4f) {
+            val x = d * (1f / len)
+            val t = width * 0.008f
+            val y = r * t
+            val z = n * t
+            seg[0] = x.x * len; seg[1] = x.y * len; seg[2] = x.z * len; seg[3] = 0f
+            seg[4] = y.x; seg[5] = y.y; seg[6] = y.z; seg[7] = 0f
+            seg[8] = z.x; seg[9] = z.y; seg[10] = z.z; seg[11] = 0f
+            val mid = (top + foot) * 0.5f
+            seg[12] = mid.x; seg[13] = mid.y; seg[14] = mid.z; seg[15] = 1f
+            drawCubeModel(seg, CARD_CYAN, 1f)
+        }
+        Matrix.setIdentityM(seg, 0)
+        Matrix.translateM(seg, 0, top.x, top.y, top.z)
+        val dot = width * 0.035f
+        Matrix.scaleM(seg, 0, dot, dot, dot)
+        drawSphereModel(seg, CARD_CYAN, 1f)
+        cardPlaced = true
     }
 
     /** Publishes the screen position of [model]'s top-centre point ([x], [y], [z] in model space). */
@@ -56,6 +127,7 @@ abstract class SpecimenRenderer(type: EvidenceType, private val assets: AssetMan
         drawnThisFrame = true
         pointIn[0] = x; pointIn[1] = y; pointIn[2] = z; pointIn[3] = 1f
         Matrix.multiplyMV(pointEye, 0, model, 0, pointIn, 0)
+        top = com.forensim.app.engine.math.Vec3(pointEye[0], pointEye[1], pointEye[2])
         Matrix.multiplyMV(pointIn, 0, view, 0, pointEye, 0)
         Matrix.multiplyMV(pointClip, 0, projection, 0, pointIn, 0)
         val w = pointClip[3]
@@ -142,6 +214,11 @@ abstract class SpecimenRenderer(type: EvidenceType, private val assets: AssetMan
             publishLabelPoint(m, (b[0] + b[3]) / 2, b[4], (b[2] + b[5]) / 2)
         }
         drawModelMatrix(c.path, m)
+        placeCard()
+    }
+
+    private companion object {
+        val CARD_CYAN = floatArrayOf(0.24f, 0.89f, 0.95f)
     }
 }
 

@@ -65,6 +65,8 @@ import kotlinx.serialization.Serializable
 @Serializable data class EvidenceViewerRoute(val type: String)
 /** Real AR (camera + ARCore) for one evidence specimen. */
 @Serializable data class ArCameraRoute(val type: String)
+/** AR practical: bloodstain pattern analysis by stringing, on a real wall. */
+@Serializable data object ScanEvidenceRoute
 @Serializable data object ProfileRoute
 @Serializable data object ControlsRoute
 @Serializable data object SettingsRoute
@@ -169,7 +171,10 @@ fun StudentApp(user: UserAccount) {
             }
             composable<ClassChatRoute> { back ->
                 val r = back.toRoute<ClassChatRoute>()
-                com.forensim.app.feature.classes.ClassChatScreen(r.classId, r.title, canModerate = false, onBack = { nav.popBackStack() })
+                // Online-only pages explain themselves offline and open once the connection is back.
+                com.forensim.app.core.designsystem.RequiresConnection(r.title, stringResource(R.string.offline_chat), onBack = { nav.popBackStack() }) {
+                    com.forensim.app.feature.classes.ClassChatScreen(r.classId, r.title, canModerate = false, onBack = { nav.popBackStack() })
+                }
             }
             composable<LessonRoute> { back ->
                 LessonScreen(
@@ -178,7 +183,11 @@ fun StudentApp(user: UserAccount) {
                     openTutor = { title -> nav.navigate(TutorRoute(title)) },
                 )
             }
-            composable<QuizRoute> { back -> QuizScreen(back.toRoute<QuizRoute>().quizId, onBack = { nav.popBackStack() }) }
+            composable<QuizRoute> { back ->
+                com.forensim.app.core.designsystem.RequiresConnection(stringResource(R.string.quiz), stringResource(R.string.offline_quiz), onBack = { nav.popBackStack() }) {
+                    QuizScreen(back.toRoute<QuizRoute>().quizId, onBack = { nav.popBackStack() })
+                }
+            }
             composable<SimulateRoute> {
                 ScenarioListScreen(openScenario = { nav.navigate(SimSessionRoute(it)) }, openControls = { nav.navigate(ControlsRoute) })
             }
@@ -186,7 +195,13 @@ fun StudentApp(user: UserAccount) {
                 SimulationSessionScreen(back.toRoute<SimSessionRoute>().scenarioId, user, onExit = { nav.popBackStack() },
                     onOpen = { next -> nav.navigate(SimSessionRoute(next)) { popUpTo<SimSessionRoute> { inclusive = true } } })
             }
-            composable<ArRoute> { ArHubScreen(openViewer = { nav.navigate(EvidenceViewerRoute(it)) }, openCamera = { nav.navigate(ArCameraRoute(it)) }) }
+            composable<ArRoute> {
+                ArHubScreen(openViewer = { nav.navigate(EvidenceViewerRoute(it)) }, openCamera = { nav.navigate(ArCameraRoute(it)) },
+                    openScan = { nav.navigate(ScanEvidenceRoute) })
+            }
+            composable<ScanEvidenceRoute> {
+                com.forensim.app.feature.ar.ScanEvidenceScreen(onBack = { nav.popBackStack() })
+            }
             composable<EvidenceViewerRoute> { back ->
                 val type = back.toRoute<EvidenceViewerRoute>().type
                 EvidenceViewerScreen(type, onBack = { nav.popBackStack() }, openAr = { nav.navigate(ArCameraRoute(type)) })
@@ -196,7 +211,9 @@ fun StudentApp(user: UserAccount) {
             }
             composable<TutorRoute> { back ->
                 val title = back.toRoute<TutorRoute>().moduleTitle
-                TutorScreen(moduleTitle = title, openLesson = { nav.navigate(LessonRoute(it)) }, onBack = { nav.popBackStack() })
+                com.forensim.app.core.designsystem.RequiresConnection(stringResource(R.string.ai_tutor), stringResource(R.string.offline_tutor), onBack = { nav.popBackStack() }) {
+                    TutorScreen(moduleTitle = title, openLesson = { nav.navigate(LessonRoute(it)) }, onBack = { nav.popBackStack() })
+                }
             }
             composable<ProfileRoute> {
                 ProfileHubScreen(
@@ -217,7 +234,8 @@ fun StudentApp(user: UserAccount) {
 }
 
 private fun androidx.navigation.NavDestination.hasSurfaceView() =
-    hasRoute(SimSessionRoute::class) || hasRoute(EvidenceViewerRoute::class) || hasRoute(ArCameraRoute::class)
+    hasRoute(SimSessionRoute::class) || hasRoute(EvidenceViewerRoute::class) || hasRoute(ArCameraRoute::class) ||
+        hasRoute(ScanEvidenceRoute::class)
 
 fun NavHostController.navigateTopLevel(route: Any) {
     navigate(route) {
