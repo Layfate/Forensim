@@ -527,20 +527,26 @@ object CaseFactory {
      * fit only one kind of surface are placed first, and tries seeds until the layout generates
      * and every item is reachable (with the [victim]'s body in the room, when there is one). Throws if nothing works (should not happen for the bundled rooms).
      * Item ids (ev_1, ev_2...) follow that order, so they never reveal which items are red herrings.
+     * [picked]: the exact evidence types the professor chose (from the type's pool, key items
+     * included); null picks them at random as above.
      */
     fun draft(
         type: CaseType, location: CaseLocation, count: Int, random: Random = Random.Default, victim: Victim? = null,
-        redHerrings: Int = 0,
+        redHerrings: Int = 0, picked: List<String>? = null,
     ): CaseDraft {
-        val n = count.coerceIn(MIN_ITEMS, MAX_ITEMS)
+        val chosen = picked?.let { p ->
+            val pool = type.pool.map { it.type }.toSet()
+            (type.pool.filter { it.required }.map { it.type } + p.filter { it in pool }).distinct().take(MAX_ITEMS)
+        }
+        val n = chosen?.size ?: count.coerceIn(MIN_ITEMS, MAX_ITEMS)
         val h = redHerrings.coerceIn(0, MAX_RED_HERRINGS)
         repeat(40) {
             val (required, optional) = type.pool.partition { it.required }
             // Each kind of evidence once; beyond the pool size, extra supporting items repeat
             // (a second fingerprint or shoe print), never a second copy of the key evidence.
-            val picks = (required + optional.shuffled(random)).take(n).map { it.type } +
-                List((n - type.pool.size).coerceAtLeast(0)) { optional.random(random).type } +
-                (if (h > 0) EvidenceType.redHerrings.shuffled(random).take(h).map { it.key } else emptyList())
+            val evidence = chosen ?: ((required + optional.shuffled(random)).take(n).map { it.type } +
+                List((n - type.pool.size).coerceAtLeast(0)) { optional.random(random).type })
+            val picks = evidence + (if (h > 0) EvidenceType.redHerrings.shuffled(random).take(h).map { it.key } else emptyList())
             // With red herrings, shuffle first so they don't always come last within a surface group.
             val types = (if (h > 0) picks.shuffled(random) else picks).sortedBy { EvidenceType.from(it)?.surfaces?.size ?: 9 }
             val manifest = types.mapIndexed { i, t -> ManifestItem("ev_${i + 1}", t) }

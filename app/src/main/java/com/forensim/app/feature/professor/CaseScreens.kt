@@ -5,6 +5,7 @@ import android.content.Intent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -117,6 +118,15 @@ fun CaseBuilderScreen(vm: ProfessorViewModel, onBack: () -> Unit, onCreated: (St
             var briefingFor by rememberSaveable { mutableStateOf("${CaseType.BURGLARY.key}|${CaseLocations.RESIDENCE.id}|null") }
             var busy by remember { mutableStateOf(false) }
             var error by remember { mutableStateOf<String?>(null) }
+            var pickingLocation by rememberSaveable { mutableStateOf(false) }
+            // Evidence: picked at random (count only) or chosen item by item from the case type's list.
+            var chooseEvidence by rememberSaveable { mutableStateOf(false) }
+            // Comma-joined so it saves across rotation; reset to the key items + two more when the type changes.
+            var pickedCsv by rememberSaveable(typeKey) {
+                val t = CaseType.from(typeKey) ?: CaseType.BURGLARY
+                mutableStateOf((t.pool.filter { it.required } + t.pool.filterNot { it.required }.take(2)).joinToString(",") { it.type })
+            }
+            val picked = pickedCsv.split(',').filter { it.isNotBlank() }
             val type = CaseType.from(typeKey) ?: CaseType.BURGLARY
             val location = CaseLocations.byId(locationId) ?: CaseLocations.RESIDENCE
             val briefingKey = "$typeKey|$locationId|${victim?.label}"
@@ -161,9 +171,8 @@ fun CaseBuilderScreen(vm: ProfessorViewModel, onBack: () -> Unit, onCreated: (St
                     SectionHeader("Case type")
                     ChoiceDropdown("Case type", CaseType.entries, type, label = { it.label }) { typeKey = it.key }
                     Spacer(Modifier.height(Spacing.xs))
-                    Text("Evidence pool: " + type.pool.joinToString(", ") { p ->
-                        (EvidenceType.from(p.type)?.displayName ?: p.type).lowercase() + if (p.required) " (always)" else ""
-                    }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(type.pool.size.toString() + " kinds of evidence fit a " + type.label.lowercase() + " case. Choose them below, or let the app pick.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
                     SectionHeader("Victim")
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
@@ -194,16 +203,28 @@ fun CaseBuilderScreen(vm: ProfessorViewModel, onBack: () -> Unit, onCreated: (St
                     }
 
                     SectionHeader("Location")
-                    ChoiceDropdown("Location", CaseLocations.all, location, label = { it.label }) { locationId = it.id }
+                    LocationField(location) { pickingLocation = true }
+                    if (pickingLocation) LocationPickerDialog(location, onPick = { locationId = it.id; pickingLocation = false },
+                        onDismiss = { pickingLocation = false })
 
                     SectionHeader("Evidence items")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                        FilterChip(selected = !chooseEvidence, onClick = { chooseEvidence = false }, label = { Text("Pick at random") })
+                        FilterChip(selected = chooseEvidence, onClick = { chooseEvidence = true }, label = { Text("Choose the items") })
+                    }
+                    if (chooseEvidence) {
+                        EvidenceChooser(type, picked) { pickedCsv = it.joinToString(",") }
+                    } else {
                     ChoiceDropdown("Evidence items", (CaseFactory.MIN_ITEMS..CaseFactory.MAX_ITEMS).toList(), count,
                         label = { "$it items" }) { count = it }
-                    if (count == CaseFactory.MIN_ITEMS) {
+                    Text("The key items for the case type are always included; the rest are picked at random each time.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (!chooseEvidence && count == CaseFactory.MIN_ITEMS) {
                         Text("Only the two key items for the case type. Add more for a fuller scene.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    if (count > 5) {
+                    if (!chooseEvidence && count > 5) {
                         Text("Larger cases may include a second print or impression, like real scenes.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -243,7 +264,8 @@ fun CaseBuilderScreen(vm: ProfessorViewModel, onBack: () -> Unit, onCreated: (St
                             busy = true; error = null
                             scope.launch {
                                 try {
-                                    val draft = withContext(Dispatchers.Default) { CaseFactory.draft(type, location, count, victim = victim, redHerrings = redHerrings) }
+                                    val draft = withContext(Dispatchers.Default) { CaseFactory.draft(type, location, count, victim = victim, redHerrings = redHerrings,
+                                        picked = if (chooseEvidence) picked else null) }
                                     val session = c.staff.createCase(k, title.trim(), type.key, location.id, location.version, briefing.trim(),
                                         draft.seed, draft.manifest, graded, victim)
                                     onCreated(session.id)
@@ -262,6 +284,57 @@ fun CaseBuilderScreen(vm: ProfessorViewModel, onBack: () -> Unit, onCreated: (St
             }
         }
     }
+}
+
+/**
+ * Evidence checklist for the chosen case type. Key items are always in and can't be unticked;
+ * the others toggle, up to [CaseFactory.MAX_ITEMS] in total.
+ */
+@Composable
+private fun EvidenceChooser(type: CaseType, picked: List<String>, onChange: (List<String>) -> Unit) {
+    val chosen = (type.pool.filter { it.required }.map { it.type } + picked).distinct()
+    val full = chosen.size >= CaseFactory.MAX_ITEMS
+    Spacer(Modifier.height(Spacing.xs))
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("${chosen.size} of ${CaseFactory.MAX_ITEMS} items chosen", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+        if (full) com.forensim.app.core.designsystem.AccentChip("Maximum reached", com.forensim.app.core.designsystem.Accent.AMBER)
+    }
+    Spacer(Modifier.height(Spacing.xs))
+    ForensimCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = Spacing.xs)) {
+        type.pool.forEachIndexed { i, entry ->
+            val ev = EvidenceType.from(entry.type)
+            val on = entry.type in chosen
+            val enabled = !entry.required && (on || !full)
+            if (i > 0) androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Row(
+                Modifier.fillMaxWidth()
+                    .toggleable(value = on, enabled = enabled, role = androidx.compose.ui.semantics.Role.Checkbox) { now ->
+                        onChange(if (now) chosen + entry.type else chosen - entry.type)
+                    }
+                    .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                androidx.compose.material3.Checkbox(checked = on, onCheckedChange = null, enabled = enabled)
+                Spacer(Modifier.width(Spacing.xs))
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(ev?.displayName ?: entry.type, style = MaterialTheme.typography.bodyLarge,
+                            color = if (enabled || on) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (entry.required) {
+                            Spacer(Modifier.width(6.dp))
+                            com.forensim.app.core.designsystem.AccentChip("Key item", com.forensim.app.core.designsystem.Accent.ROSE)
+                        }
+                    }
+                    ev?.description?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+    }
+    Text("Key items define the crime and are always in the scene. Each item appears once.",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = Spacing.xs))
 }
 
 /** Read-only dropdown for picking one of [options] (same look as [ClassPicker]). */

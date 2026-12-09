@@ -453,6 +453,7 @@ fun ReadableColumn(modifier: Modifier = Modifier, content: @Composable ColumnSco
 fun Double.pct(max: Double?): String = if (max == null || max <= 0.0) "-" else "${(this / max * 100).toInt()}%"
 
 /** Score as "2/10 · 20%": how many were right out of the total, then the percentage. */
-fun Double.outOf(max: Double?): String = if (max == null || max <= 0.0) "-" else "${num(this)}/${num(max)} · ${pct(max)}"
+/** Raw score, e.g. "3/5" (no percentage: professors asked for the plain score). */
+fun Double.outOf(max: Double?): String = if (max == null || max <= 0.0) "-" else "${num(this)}/${num(max)}"
 
 private fun num(v: Double): String = if (v % 1.0 == 0.0) v.toLong().toString() else "%.1f".format(v)

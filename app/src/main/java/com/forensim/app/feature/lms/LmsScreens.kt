@@ -343,19 +343,20 @@ fun ModuleDetailScreen(
                         Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
                             cat.lessons.filter { it.moduleId == m.id }.sortedBy { it.position }.forEach { l ->
                                 val done = l.id in cat.completed
-                                ForensimCard(onClick = { openLesson(l.id) }) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(if (done) Icons.Outlined.CheckCircle else Icons.Outlined.Circle, contentDescription = if (done) "Completed" else "Not completed",
-                                            tint = if (done) com.forensim.app.core.designsystem.ForensimTheme.colors.success else MaterialTheme.colorScheme.onSurfaceVariant)
-                                        Spacer(Modifier.width(Spacing.md))
-                                        Column(Modifier.weight(1f)) {
-                                            Text(l.title, style = MaterialTheme.typography.titleSmall)
-                                            Text("${l.readingMinutes} min read", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
-                                        Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = null,
+                                com.forensim.app.core.designsystem.ListItemCard(
+                                    title = l.title,
+                                    details = listOfNotNull("Lesson ${l.position}", if (l.isPdf) "PDF" else null, "${l.readingMinutes} min read",
+                                        if (done) "Completed" else null).joinToString(" · "),
+                                    onClick = { openLesson(l.id) },
+                                    leading = { com.forensim.app.core.designsystem.NumberBadge(l.position,
+                                        if (done) com.forensim.app.core.designsystem.Accent.EMERALD else com.forensim.app.core.designsystem.Accent.INDIGO) },
+                                    trailing = {
+                                        if (done) Icon(com.forensim.app.core.designsystem.PhIcons.CheckCircle, contentDescription = "Completed",
+                                            tint = com.forensim.app.core.designsystem.ForensimTheme.colors.success, modifier = Modifier.size(22.dp))
+                                        else Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = "Not completed",
                                             tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                                    }
-                                }
+                                    },
+                                )
                             }
                         }
 
@@ -383,7 +384,8 @@ fun ModuleDetailScreen(
                             // Graded | Practice switch. Starts on Graded (they count) unless the class only has practice.
                             val (gradedQuizzes, practiceQuizzes) = quizzes.partition { it.isGraded }
                             val graded = gradedPick ?: gradedQuizzes.isNotEmpty()
-                            val group = if (graded) gradedQuizzes else practiceQuizzes
+                            // Newest first, so a quiz the professor just posted is at the top.
+                            val group = (if (graded) gradedQuizzes else practiceQuizzes).sortedByDescending { it.createdAt.orEmpty() }
                             com.forensim.app.core.designsystem.QuizKindTabs(
                                 graded = graded, gradedCount = gradedQuizzes.size, practiceCount = practiceQuizzes.size,
                                 onSelect = { gradedPick = it }, modifier = Modifier.padding(top = Spacing.md, bottom = Spacing.sm),
@@ -400,25 +402,26 @@ fun ModuleDetailScreen(
                                     val mine = cat.attempts.filter { it.quizId == q.id }
                                     val taken = mine.filter { it.status == "submitted" && it.score != null }.maxByOrNull { it.score!! }
                                     val inProgress = mine.any { it.status == "in_progress" }
-                                    ForensimCard(onClick = { openQuiz(q.id) }) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Column(Modifier.weight(1f)) {
-                                                Text(q.title, style = MaterialTheme.typography.titleSmall)
-                                                Text(
-                                                    if (q.isGraded) buildString {
-                                                        q.timeLimitSeconds?.let { append("${it / 60} min · ") }
-                                                        when {
-                                                            taken != null -> append("Taken · score ${taken.score!!.outOf(taken.maxScore)}")
-                                                            inProgress -> append("In progress")
-                                                            else -> append(q.scheduleLine() ?: "Open now")
-                                                        }
-                                                    } else listOfNotNull("Instant feedback, not graded", q.scheduleLine()).joinToString(" · "),
-                                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
-                                            }
-                                            StatusChip(if (q.isGraded) "Graded" else "Practice", if (q.isGraded) Tone.ATTENTION else Tone.SUCCESS)
-                                        }
-                                    }
+                                    val accent = if (q.isGraded) com.forensim.app.core.designsystem.Accent.ROSE else com.forensim.app.core.designsystem.Accent.TEAL
+                                    com.forensim.app.core.designsystem.ListItemCard(
+                                        title = q.title,
+                                        details = if (q.isGraded) when {
+                                            taken != null -> "Taken · score ${taken.score!!.outOf(taken.maxScore)}"
+                                            inProgress -> "In progress"
+                                            else -> q.scheduleLine() ?: "Open now"
+                                        } else listOfNotNull("Instant feedback", q.scheduleLine()).joinToString(" · "),
+                                        onClick = { openQuiz(q.id) },
+                                        leading = { com.forensim.app.core.designsystem.AccentIconTile(
+                                            if (q.isGraded) com.forensim.app.core.designsystem.PhIcons.Exam else com.forensim.app.core.designsystem.PhIcons.ClipboardText, accent, size = 44.dp) },
+                                        tags = {
+                                            com.forensim.app.core.designsystem.AccentChip(if (q.isGraded) "Graded" else "Practice", accent)
+                                            q.timeLimitSeconds?.let { com.forensim.app.core.designsystem.AccentChip("${it / 60} min", com.forensim.app.core.designsystem.Accent.SKY) }
+                                            if (taken != null) com.forensim.app.core.designsystem.AccentChip("Done", com.forensim.app.core.designsystem.Accent.EMERALD)
+                                            else if (inProgress) com.forensim.app.core.designsystem.AccentChip("In progress", com.forensim.app.core.designsystem.Accent.AMBER)
+                                        },
+                                        trailing = { Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp)) },
+                                    )
                                 }
                             }
                             }

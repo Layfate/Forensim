@@ -381,6 +381,19 @@ internal fun ProfessorClassDetail(
     var gradedTab by rememberSaveable(classId) { mutableStateOf(true) }
     val context = LocalContext.current
     // Status messages ("... unlocked") clear themselves so they don't push the page down for long.
+    // A quiz just published from this class: open the Quizzes tab on its kind, outline it, then fade the outline.
+    // Keyed on the quiz being in the loaded data, since the list reloads just after publishing.
+    val newQuiz = vm.highlightQuizId?.let { id -> (vm.state as? com.forensim.app.core.designsystem.Load.Ready)?.data?.quizzes?.firstOrNull { it.id == id } }
+    androidx.compose.runtime.LaunchedEffect(newQuiz?.id) {
+        val q = newQuiz ?: return@LaunchedEffect
+        val id = q.id
+        if (q.isInClass(classId)) {
+            section = com.forensim.app.core.designsystem.ClassSection.QUIZZES
+            gradedTab = q.isGraded
+        }
+        kotlinx.coroutines.delay(6_000)
+        if (vm.highlightQuizId == id) vm.highlightQuizId = null
+    }
     androidx.compose.runtime.LaunchedEffect(vm.message) {
         if (vm.message != null) { kotlinx.coroutines.delay(3000); vm.message = null }
     }
@@ -495,19 +508,19 @@ internal fun ProfessorClassDetail(
                 }
                 if (section == com.forensim.app.core.designsystem.ClassSection.LESSONS) items(lessons, key = { "lesson-" + it.id }) { l ->
                     val open = d.isUnlocked(k, l)
-                    ForensimCard(modifier = Modifier.padding(bottom = Spacing.xs),
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = Spacing.md, vertical = Spacing.sm)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            LockBadge(open)
-                            Column(Modifier.weight(1f).clickable { openLesson(l.id) }.padding(vertical = 4.dp)) {
-                                Text(l.title, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                Text("${l.position}. ${if (l.isPdf) "PDF · " else ""}${l.readingMinutes} min read · ${if (open) "Visible to students" else "Locked"}",
-                                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
+                    com.forensim.app.core.designsystem.ListItemCard(
+                        title = l.title,
+                        details = listOfNotNull("Lesson ${l.position}", if (l.isPdf) "PDF" else null, "${l.readingMinutes} min read",
+                            if (open) "Visible to students" else "Locked").joinToString(" · "),
+                        modifier = Modifier.padding(bottom = Spacing.xs),
+                        onClick = { openLesson(l.id) },
+                        leading = { com.forensim.app.core.designsystem.NumberBadge(l.position, com.forensim.app.core.designsystem.Accent.INDIGO, locked = !open) },
+                        trailing = {
                             Switch(checked = open, onCheckedChange = { vm.setLessonUnlocked(k, l, it) },
                                 modifier = Modifier.semantics { contentDescription = "Unlock ${l.title} for students" })
-                        }
-                    }
+                        },
+                        dimmed = !open,
+                    )
                 }
                 if (section == com.forensim.app.core.designsystem.ClassSection.LESSONS) item("upload") {
                     OutlinedButton(onClick = { openUpload(k.id) }, modifier = Modifier.fillMaxWidth().heightIn(min = Spacing.touchTarget)) {
@@ -549,26 +562,26 @@ internal fun ProfessorClassDetail(
                     val classStudents = d.activeRoster(k).map { it.studentId }.toSet()
                     val submissions = d.quizAttempts.filter { it.quizId == q.id && it.status == "submitted" && it.studentId in classStudents }
                     val sharedWith = q.classIds.count { d.classById(it) != null }
-                    ForensimCard(modifier = Modifier.padding(bottom = Spacing.xs), onClick = { openQuiz(q.id) },
-                        onLongClick = { deletingQuiz = q }, onLongClickLabel = "Delete quiz") {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            com.forensim.app.core.designsystem.AccentIconTile(Icons.Outlined.Quiz,
-                                if (q.isGraded) com.forensim.app.core.designsystem.Accent.ROSE else com.forensim.app.core.designsystem.Accent.TEAL, size = 36.dp)
-                            Spacer(Modifier.width(Spacing.sm))
-                            Column(Modifier.weight(1f)) {
-                                Text(q.title, style = MaterialTheme.typography.bodyLarge)
-                                if (sharedWith > 1) com.forensim.app.core.designsystem.AccentChip("Shared with $sharedWith classes",
-                                    com.forensim.app.core.designsystem.Accent.VIOLET, Modifier.padding(vertical = 2.dp))
-                                Text("${submissions.map { it.studentId }.distinct().size} submitted · avg ${avgPct(submissions.map { it.score to it.maxScore })}",
-                                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                q.scheduleLine()?.let {
-                                    Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
+                    val accent = if (q.isGraded) com.forensim.app.core.designsystem.Accent.ROSE else com.forensim.app.core.designsystem.Accent.TEAL
+                    com.forensim.app.core.designsystem.ListItemCard(
+                        title = q.title,
+                        details = "${submissions.map { it.studentId }.distinct().size} submitted · avg ${avgPct(submissions.map { it.score to it.maxScore })}",
+                        modifier = Modifier.padding(bottom = Spacing.xs),
+                        onClick = { openQuiz(q.id) }, onLongClick = { deletingQuiz = q }, onLongClickLabel = "Delete quiz",
+                        leading = { com.forensim.app.core.designsystem.AccentIconTile(com.forensim.app.core.designsystem.PhIcons.Exam, accent, size = 44.dp) },
+                        trailing = {
                             Switch(checked = q.published, onCheckedChange = { vm.setQuizPublished(q, it) },
                                 modifier = Modifier.semantics { contentDescription = "Quiz open to students" })
-                        }
-                    }
+                        },
+                        tags = {
+                            if (q.id == vm.highlightQuizId) com.forensim.app.core.designsystem.AccentChip("New", com.forensim.app.core.designsystem.Accent.AMBER)
+                            com.forensim.app.core.designsystem.AccentChip(listOfNotNull(if (q.isGraded) "Graded" else "Practice", q.timeLimitSeconds?.let { "${it / 60} min" }).joinToString(" · "), accent)
+                            if (sharedWith > 1) com.forensim.app.core.designsystem.AccentChip("$sharedWith classes", com.forensim.app.core.designsystem.Accent.VIOLET)
+                            com.forensim.app.core.designsystem.AccentChip(q.scheduleLine() ?: if (q.published) "Open" else "Hidden",
+                                if (q.published) com.forensim.app.core.designsystem.Accent.SKY else com.forensim.app.core.designsystem.Accent.MAROON)
+                        },
+                        highlight = if (q.id == vm.highlightQuizId) com.forensim.app.core.designsystem.Accent.AMBER else null,
+                    )
                 }
                 if (showQuizzes && kindShared.isNotEmpty()) {
                     item("shared-header") {
@@ -577,20 +590,19 @@ internal fun ProfessorClassDetail(
                     }
                     items(kindShared, key = { "shared-" + it.id }) { q ->
                         val open = d.isQuizUnlocked(k, q)
-                        ForensimCard(modifier = Modifier.padding(bottom = Spacing.xs),
-                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = Spacing.md, vertical = Spacing.sm),
-                            onLongClick = { deletingQuiz = q }, onLongClickLabel = "Remove quiz from this class") {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                LockBadge(open)
-                                Column(Modifier.weight(1f)) {
-                                    Text(q.title, style = MaterialTheme.typography.bodyLarge)
-                                    Text(if (open) "Unlocked for students" else "Locked", style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
+                        com.forensim.app.core.designsystem.ListItemCard(
+                            title = q.title,
+                            details = if (open) "Built-in · unlocked for students" else "Built-in · locked",
+                            modifier = Modifier.padding(bottom = Spacing.xs),
+                            onLongClick = { deletingQuiz = q }, onLongClickLabel = "Remove quiz from this class",
+                            leading = { com.forensim.app.core.designsystem.AccentIconTile(com.forensim.app.core.designsystem.PhIcons.ClipboardText,
+                                if (open) com.forensim.app.core.designsystem.Accent.EMERALD else com.forensim.app.core.designsystem.Accent.MAROON, size = 44.dp) },
+                            trailing = {
                                 Switch(checked = open, onCheckedChange = { vm.setQuizUnlocked(k, q, it) },
                                     modifier = Modifier.semantics { contentDescription = "Unlock ${q.title} for students" })
-                            }
-                        }
+                            },
+                            dimmed = !open,
+                        )
                     }
                 }
                 if (showQuizzes && (kindQuizzes.isNotEmpty() || kindShared.isNotEmpty())) item("quiz-hint") {

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
@@ -88,6 +89,10 @@ data class AdminData(
     val stats: Map<String, Long>,
     val audit: List<AuditEntry>,
     val settings: List<SystemSetting>,
+    val modules: List<com.forensim.app.core.model.LearningModule> = emptyList(),
+    val enrollments: List<com.forensim.app.core.model.Enrollment> = emptyList(),
+    val lessonSubjects: List<com.forensim.app.core.model.LessonModuleRef> = emptyList(),
+    val quizLinks: List<com.forensim.app.core.model.QuizClassRef> = emptyList(),
 )
 
 class AdminViewModel(private val c: AppContainer) : ViewModel() {
@@ -105,7 +110,13 @@ class AdminViewModel(private val c: AppContainer) : ViewModel() {
                 val stats = async { c.staff.platformStats() }
                 val audit = async { c.staff.auditLog() }
                 val settings = async { c.staff.settings() }
-                Load.Ready(AdminData(users.await(), courses.await(), classes.await(), stats.await(), audit.await(), settings.await()))
+                // Extra detail for Courses: a failure here only thins that tab out.
+                val modules = async { runCatching { c.staff.allModules() }.getOrDefault(emptyList()) }
+                val enrollments = async { runCatching { c.staff.activeEnrollments() }.getOrDefault(emptyList()) }
+                val lessons = async { runCatching { c.staff.lessonSubjects() }.getOrDefault(emptyList()) }
+                val quizLinks = async { runCatching { c.staff.quizClassLinks() }.getOrDefault(emptyList()) }
+                Load.Ready(AdminData(users.await(), courses.await(), classes.await(), stats.await(), audit.await(), settings.await(),
+                    modules.await(), enrollments.await(), lessons.await(), quizLinks.await()))
             } catch (e: ApiException) {
                 Load.Error(e.message)
             }
@@ -150,8 +161,8 @@ class AdminViewModel(private val c: AppContainer) : ViewModel() {
 }
 
 private enum class AdminTab(val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector) {
-    USERS("Users", Icons.Outlined.ManageAccounts), COURSES("Courses", Icons.Outlined.School), REPORTS("Reports", Icons.Outlined.Assessment),
-    AUDIT("Audit", Icons.Outlined.History), SETTINGS("Settings", Icons.Outlined.Settings)
+    USERS("Users", com.forensim.app.core.designsystem.PhIcons.UserGear), COURSES("Courses", com.forensim.app.core.designsystem.PhIcons.BookBookmark), REPORTS("Reports", com.forensim.app.core.designsystem.PhIcons.ChartBar),
+    AUDIT("Audit", com.forensim.app.core.designsystem.PhIcons.ClockCounterClockwise), SETTINGS("Settings", com.forensim.app.core.designsystem.PhIcons.Gear)
 }
 
 @Composable
@@ -164,6 +175,7 @@ fun AdminApp(user: UserAccount) {
     var showReports by rememberSaveable { mutableStateOf(false) }
     var userQuery by rememberSaveable { mutableStateOf("") }
     var creating by rememberSaveable { mutableStateOf(false) }
+    var auditFilter by rememberSaveable { mutableStateOf<String?>(null) }
     val current = AdminTab.entries[tab]
     val tabStates = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     androidx.activity.compose.BackHandler(showProfile) { showProfile = false }
@@ -194,9 +206,9 @@ fun AdminApp(user: UserAccount) {
                         item("overview") {
                             val description = when (current) {
                                 AdminTab.USERS -> "Students sign up themselves. Add professor accounts here, and archive accounts that are no longer used."
-                                AdminTab.COURSES -> "Review courses, class join codes and assigned professors."
+                                AdminTab.COURSES -> "See how the program is organised: each subject, the classes professors opened for it, their join codes and how many students are in them."
                                 AdminTab.REPORTS -> "Track activity across classes, assessments and the AI tutor."
-                                AdminTab.AUDIT -> "Review recorded changes made by administrators."
+                                AdminTab.AUDIT -> "A plain-language history of the important changes made by administrators and professors."
                                 AdminTab.SETTINGS -> "Manage the AI tutor, system notice and your account."
                             }
                             PageIntro(current.label, description = description)
@@ -230,20 +242,7 @@ fun AdminApp(user: UserAccount) {
                                         onRestore = { vm.setArchived(u, archived = false) })
                                 }
                             }
-                            AdminTab.COURSES -> {
-                                items(d.courses, key = { it.id }) { course ->
-                                    ForensimCard {
-                                        Text(course.title, style = MaterialTheme.typography.titleMedium)
-                                        Text(course.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        Spacer(Modifier.height(Spacing.sm))
-                                        d.classes.filter { it.courseId == course.id }.forEach { k ->
-                                            val prof = d.users.firstOrNull { it.userId == k.professorId }
-                                            Text("${k.name} · ${k.term ?: ""} · code ${k.joinCode} · ${prof?.fullName ?: "no professor assigned"}",
-                                                style = MaterialTheme.typography.bodyMedium)
-                                        }
-                                    }
-                                }
-                            }
+                            AdminTab.COURSES -> courseItems(d)
                             AdminTab.REPORTS -> {
                                 val stats = d.stats
                                 item("flagged") {
@@ -272,18 +271,7 @@ fun AdminApp(user: UserAccount) {
                                         "Blocked" to "${stats["ai_blocked_7d"] ?: 0}")
                                 }
                             }
-                            AdminTab.AUDIT -> {
-                                if (d.audit.isEmpty()) item { Text("No privileged actions recorded yet.", style = MaterialTheme.typography.bodyMedium) }
-                                items(d.audit, key = { it.id }) { a ->
-                                    ForensimCard {
-                                        Text(a.action, style = MaterialTheme.typography.titleSmall)
-                                        Text("${a.objectType} ${a.objectId?.take(8) ?: ""} · by ${d.users.firstOrNull { it.userId == a.actorId }?.fullName ?: "system"}",
-                                            style = MaterialTheme.typography.bodySmall)
-                                        Text(fmt(a.createdAt), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        a.details?.let { Text(it.toString(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                                    }
-                                }
-                            }
+                            AdminTab.AUDIT -> auditItems(d, auditFilter?.let { f -> AuditGroup.entries.firstOrNull { it.name == f } }) { auditFilter = it?.name }
                             AdminTab.SETTINGS -> item { SettingsPanel(d, vm, onProfile = { showProfile = true }) }
                         }
                     }
@@ -305,10 +293,10 @@ fun AdminApp(user: UserAccount) {
 
 /** The account lists: one tab per role, plus archived (inactive) accounts of any role. */
 private enum class UserCategory(val label: String, val accent: Accent, val icon: androidx.compose.ui.graphics.vector.ImageVector, val empty: String) {
-    STUDENTS("Students", Accent.SKY, Icons.Outlined.School, "No student accounts yet. Students create their own account in the app."),
-    PROFESSORS("Professors", Accent.VIOLET, Icons.Outlined.CoPresent, "No professor accounts yet. Add one with \"Add professor account\"."),
-    ADMINS("Admins", Accent.AMBER, Icons.Outlined.AdminPanelSettings, "No other administrators."),
-    ARCHIVED("Archived", Accent.ROSE, Icons.Outlined.Inventory2, "No archived accounts.");
+    STUDENTS("Students", Accent.SKY, com.forensim.app.core.designsystem.PhIcons.Student, "No student accounts yet. Students create their own account in the app."),
+    PROFESSORS("Professors", Accent.VIOLET, com.forensim.app.core.designsystem.PhIcons.ChalkboardTeacher, "No professor accounts yet. Add one with \"Add professor account\"."),
+    ADMINS("Admins", Accent.AMBER, com.forensim.app.core.designsystem.PhIcons.ShieldCheck, "No other administrators."),
+    ARCHIVED("Archived", Accent.ROSE, com.forensim.app.core.designsystem.PhIcons.Archive, "No archived accounts.");
 
     fun matches(u: AdminUser): Boolean = when (this) {
         ARCHIVED -> u.status != "active"
@@ -379,9 +367,28 @@ private fun UserCard(u: AdminUser, isMe: Boolean, onArchive: () -> Unit, onResto
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Joined ${fmtDay(u.createdAt)}", style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-                if (archived) TextButton(onClick = onRestore) { Text("Restore") }
-                else TextButton(onClick = onArchive) { Text("Archive") }
+                if (archived) AccentActionButton("Restore", com.forensim.app.core.designsystem.PhIcons.ArrowCounterClockwise, Accent.EMERALD, onRestore)
+                else AccentActionButton("Archive", com.forensim.app.core.designsystem.PhIcons.Archive, Accent.ROSE, onArchive)
             }
+        }
+    }
+}
+
+/** Tinted pill button (icon + label) used for Archive and Restore. */
+@Composable
+private fun AccentActionButton(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, accent: Accent, onClick: () -> Unit) {
+    val c = accent.colors()
+    androidx.compose.material3.Surface(
+        onClick = onClick,
+        shape = androidx.compose.foundation.shape.CircleShape,
+        color = c.container, contentColor = c.content,
+        border = androidx.compose.foundation.BorderStroke(1.dp, c.border),
+        modifier = Modifier.heightIn(min = 40.dp),
+    ) {
+        Row(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            androidx.compose.material3.Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
+            Text(label, style = MaterialTheme.typography.labelLarge)
         }
     }
 }
@@ -403,10 +410,28 @@ private fun SettingsPanel(d: AdminData, vm: AdminViewModel, onProfile: () -> Uni
             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = Spacing.xs))
         PrimaryButton("Save limit", onClick = { limit.toIntOrNull()?.let { vm.saveSetting("ai_daily_limit", JsonPrimitive(it)) } }, enabled = limit.toIntOrNull() != null)
         SectionHeader("System notice")
-        OutlinedTextField(value = notice, onValueChange = { notice = it.take(280) }, label = { Text("Shown on every student's home screen") },
+        val live = value("system_notice")
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+            AccentChip(if (live.isBlank()) "No notice showing" else "Live now", if (live.isBlank()) Accent.MAROON else Accent.EMERALD,
+                icon = if (live.isBlank()) null else com.forensim.app.core.designsystem.PhIcons.Megaphone)
+        }
+        Text("An announcement shown at the top of every student's and professor's home screen, for example a class suspension or maintenance.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = Spacing.xs))
+        OutlinedTextField(value = notice, onValueChange = { notice = it.take(280) }, label = { Text("Notice text") },
+            supportingText = { Text("${notice.length}/280") },
             modifier = Modifier.fillMaxWidth(), minLines = 2)
-        Spacer(Modifier.height(Spacing.xs))
-        PrimaryButton("Publish notice", onClick = { vm.saveSetting("system_notice", JsonPrimitive(notice)) })
+        if (notice.isNotBlank()) {
+            Text("Preview", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = Spacing.xs, bottom = 4.dp))
+            com.forensim.app.core.designsystem.Banner(notice.trim(), Tone.NEUTRAL, com.forensim.app.core.designsystem.PhIcons.Megaphone)
+        }
+        Spacer(Modifier.height(Spacing.sm))
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+            PrimaryButton(if (live.isBlank()) "Publish notice" else "Update notice", onClick = { vm.saveSetting("system_notice", JsonPrimitive(notice.trim())) },
+                enabled = notice.isNotBlank() && notice.trim() != live, modifier = Modifier.weight(1f))
+            if (live.isNotBlank()) androidx.compose.material3.OutlinedButton(onClick = { notice = ""; vm.saveSetting("system_notice", JsonPrimitive("")) },
+                modifier = Modifier.weight(1f).heightIn(min = Spacing.touchTarget)) { Text("Remove notice") }
+        }
         SectionHeader("Account")
         TextButton(onClick = onProfile) { Text("Profile, appearance and sign out") }
     }

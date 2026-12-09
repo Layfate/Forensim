@@ -726,6 +726,20 @@ class StaffRepository(private val client: SupabaseClient) {
     suspend fun courses(): List<Course> =
         client.select("courses?select=*&order=created_at", ListSerializer(Course.serializer()))
 
+    /** Every subject, published or not (admins and the subject's staff only). */
+    suspend fun allModules(): List<LearningModule> =
+        client.select("modules?select=*&order=position", ListSerializer(LearningModule.serializer()))
+
+    /** Active enrollments in every class the caller may see (all of them for an admin). */
+    suspend fun activeEnrollments(): List<Enrollment> =
+        client.select("enrollments?select=*&status=eq.active", ListSerializer(Enrollment.serializer()))
+
+    suspend fun lessonSubjects(): List<com.forensim.app.core.model.LessonModuleRef> =
+        client.select("lessons?select=module_id", ListSerializer(com.forensim.app.core.model.LessonModuleRef.serializer()))
+
+    suspend fun quizClassLinks(): List<com.forensim.app.core.model.QuizClassRef> =
+        client.select("quiz_classes?select=class_id", ListSerializer(com.forensim.app.core.model.QuizClassRef.serializer()))
+
     suspend fun enrollments(classId: String): List<Enrollment> =
         client.select("enrollments?select=*&class_id=eq.$classId&order=enrolled_at", ListSerializer(Enrollment.serializer()))
 

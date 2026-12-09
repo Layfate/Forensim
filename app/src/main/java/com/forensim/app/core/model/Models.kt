@@ -190,6 +190,7 @@ data class Quiz(
      * queries). Students only receive the rows of their own classes.
      */
     @SerialName("quiz_classes") val assignments: List<QuizClassRef> = emptyList(),
+    @SerialName("created_at") val createdAt: String? = null,
 ) {
     val isGraded: Boolean get() = kind == "graded"
     /** Class ids this professor-made quiz is in (the home class at least). */
@@ -533,6 +534,10 @@ data class AdminUser(
     val status: String,
     @SerialName("created_at") val createdAt: String,
 )
+
+/** One lesson row reduced to its subject, for per-subject lesson counts on the admin Courses tab. */
+@Serializable
+data class LessonModuleRef(@SerialName("module_id") val moduleId: String? = null)
 
 @Serializable
 data class AuditEntry(

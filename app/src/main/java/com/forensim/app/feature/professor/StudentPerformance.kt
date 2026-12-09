@@ -8,6 +8,20 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.lazy.items
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.selected
+import com.forensim.app.core.designsystem.Accent
+import com.forensim.app.core.designsystem.AccentChip
+import com.forensim.app.core.designsystem.AccentIconTile
+import com.forensim.app.core.designsystem.AccentStatTile
+import com.forensim.app.core.designsystem.ListItemCard
+import com.forensim.app.core.designsystem.NumberBadge
+import com.forensim.app.core.designsystem.PhIcons
+import com.forensim.app.core.designsystem.colors
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -66,6 +80,18 @@ internal enum class QuizStatus(val label: String) {
 internal data class StudentQuizResult(
     val quiz: Quiz, val status: QuizStatus, val score: Double?, val maxScore: Double?, val attempts: Int, val submittedAt: String?,
 )
+
+/** Passing = at least this share of the points. */
+internal const val PASS_MARK = 0.5
+
+/** Where a quiz stands for the student; drives the colour and the filter chips. */
+internal enum class Outcome { PASSED, FAILED, NOT_TAKEN, MISSED }
+
+internal val StudentQuizResult.outcome: Outcome get() = when {
+    score != null && maxScore != null && maxScore > 0 -> if (score / maxScore >= PASS_MARK) Outcome.PASSED else Outcome.FAILED
+    status == QuizStatus.MISSED -> Outcome.MISSED
+    else -> Outcome.NOT_TAKEN
+}
 
 internal data class StudentLessonResult(val lesson: Lesson, val completedAt: String?)
 
@@ -193,6 +219,7 @@ internal fun StudentPerformanceScreen(
 ) {
     val data = (vm.state as? Load.Ready)?.data
     val k = data?.classById(classId)
+    var filter by androidx.compose.runtime.saveable.rememberSaveable(studentId) { androidx.compose.runtime.mutableStateOf(ResultFilter.ALL) }
     val card = remember(data, classId, studentId) { if (data != null && k != null) studentReportCard(data, k, studentId) else null }
     val context = LocalContext.current
     LaunchedEffect(vm.message) { if (vm.message != null) { kotlinx.coroutines.delay(3000); vm.message = null } }
@@ -227,134 +254,193 @@ internal fun StudentPerformanceScreen(
             WorkspaceList {
                 item("profile") { ProfileCard(card) }
                 vm.message?.let { msg -> item("message") { Banner(msg, Tone.PRIMARY) } }
+                val all = card.graded + card.practice
                 item("stats") {
-                    DashboardStats(
-                        "Lessons" to "${card.lessonsDone}/${card.lessons.size}",
-                        "Graded avg" to card.gradedAverage.replace("-", "—"),
-                        "Practice avg" to card.practiceAverage.replace("-", "—"),
-                    )
-                }
-
-                item("graded-h") { SectionHeader("Graded quizzes (${card.gradedTaken.size}/${card.graded.size} taken)") }
-                item("graded") {
-                    RowsCard(card.graded, empty = "No graded quizzes in this class yet.") { q ->
-                        QuizRow(q, practice = false, onClick = { openQuiz(q.quiz.id) })
+                    Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                        AccentStatTile("Lessons", "${card.lessonsDone}/${card.lessons.size}", Accent.INDIGO, Modifier.weight(1f), icon = PhIcons.BookOpenText)
+                        AccentStatTile("Passed", all.count { it.outcome == Outcome.PASSED }.toString(), Accent.EMERALD, Modifier.weight(1f), icon = PhIcons.CheckCircle)
+                        AccentStatTile("Failed", all.count { it.outcome == Outcome.FAILED }.toString(), Accent.ROSE, Modifier.weight(1f), icon = PhIcons.XCircle)
                     }
                 }
-
-                item("practice-h") { SectionHeader("Practice quizzes (${card.practice.size})") }
-                item("practice") {
-                    RowsCard(card.practice, empty = "No practice quizzes open in this class.") { q ->
-                        QuizRow(q, practice = true, onClick = { openQuiz(q.quiz.id) })
+                item("filter") {
+                    Spacer(Modifier.height(Spacing.md))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.xs), verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                        ResultFilter.entries.forEach { f ->
+                            FilterPill("${f.label} · ${all.count(f::matches)}", f.accent, f.icon, filter == f) { filter = f }
+                        }
                     }
+                    Text("Passed means at least ${(PASS_MARK * 100).toInt()}% of the points. Scores are shown as points out of the total.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = Spacing.xs))
                 }
 
-                item("lessons-h") { SectionHeader("Lessons (${card.lessonsDone}/${card.lessons.size} done)") }
-                item("lessons") {
-                    RowsCard(card.lessons, empty = "No lessons unlocked yet.") { l -> LessonRow(l) }
-                }
+                val graded = card.graded.filter(filter::matches)
+                item("graded-h") { SectionHeader("Graded quizzes", trailing = { CountText("${card.gradedTaken.size} of ${card.graded.size} taken") }) }
+                if (graded.isEmpty()) item("graded-empty") { EmptyLine(if (card.graded.isEmpty()) "No graded quizzes in this class yet." else "None in this category.") }
+                items(graded, key = { "g-" + it.quiz.id }) { q -> QuizResultCard(q, practice = false, onClick = { openQuiz(q.quiz.id) }) }
+
+                val practice = card.practice.filter(filter::matches)
+                item("practice-h") { SectionHeader("Practice quizzes", trailing = { CountText("${card.practice.count { it.score != null }} of ${card.practice.size} taken") }) }
+                if (practice.isEmpty()) item("practice-empty") { EmptyLine(if (card.practice.isEmpty()) "No practice quizzes open in this class." else "None in this category.") }
+                items(practice, key = { "p-" + it.quiz.id }) { q -> QuizResultCard(q, practice = true, onClick = { openQuiz(q.quiz.id) }) }
+
+                item("lessons-h") { SectionHeader("Lessons", trailing = { CountText("${card.lessonsDone} of ${card.lessons.size} done") }) }
+                if (card.lessons.isEmpty()) item("lessons-empty") { EmptyLine("No lessons unlocked yet.") }
+                items(card.lessons, key = { "l-" + it.lesson.id }) { l -> LessonResultCard(l) }
 
                 item("cases-h") {
-                    SectionHeader("3D cases (${card.cases.size})")
+                    SectionHeader("3D cases", trailing = { CountText("${card.cases.size} scored") })
                     Text("Scored cases from all of this student's classes.", style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = Spacing.xs))
                 }
-                item("cases") {
-                    RowsCard(card.cases, empty = "No scored 3D cases yet.") { a -> CaseRow(a) }
-                }
+                if (card.cases.isEmpty()) item("cases-empty") { EmptyLine("No scored 3D cases yet.") }
+                items(card.cases, key = { "c-" + it.id }) { a -> CaseResultCard(a) }
             }
         }
+    }
+}
+
+/** Filter chips above the quiz lists. */
+private enum class ResultFilter(val label: String, val accent: Accent, val icon: androidx.compose.ui.graphics.vector.ImageVector) {
+    ALL("All", Accent.INDIGO, PhIcons.Exam),
+    PASSED("Passed", Accent.EMERALD, PhIcons.CheckCircle),
+    FAILED("Failed", Accent.ROSE, PhIcons.XCircle),
+    NOT_TAKEN("Not taken", Accent.AMBER, PhIcons.Clock);
+
+    fun matches(q: StudentQuizResult) = when (this) {
+        ALL -> true
+        PASSED -> q.outcome == Outcome.PASSED
+        FAILED -> q.outcome == Outcome.FAILED
+        NOT_TAKEN -> q.outcome == Outcome.NOT_TAKEN || q.outcome == Outcome.MISSED
     }
 }
 
 @Composable
 private fun ProfileCard(c: StudentReportCard) {
     val cs = MaterialTheme.colorScheme
+    val accent = Accent.SKY.colors()
     ForensimCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(52.dp).background(cs.surfaceContainerHighest, CircleShape), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(52.dp).background(accent.container, CircleShape), contentAlignment = Alignment.Center) {
                 Text(c.name.split(" ").filter { it.isNotBlank() }.take(2).joinToString("") { it.take(1).uppercase() },
-                    style = MaterialTheme.typography.titleMedium, color = cs.onSurface)
+                    style = MaterialTheme.typography.titleMedium, color = accent.content)
             }
             Spacer(Modifier.width(Spacing.md))
             Column(Modifier.weight(1f)) {
                 Text(c.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() },
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
                 listOfNotNull(c.studentNumber?.let { "ID $it" }, c.email).joinToString(" · ").ifBlank { null }?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                Text(listOfNotNull(c.classLabel, dateOnly(c.joinedAt)?.let { "Joined $it" }).joinToString(" · "),
-                    style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
             }
         }
-    }
-}
-
-/** A card with one row per item and dividers between, or a plain line when there are none. */
-@Composable
-private fun <T> RowsCard(items: List<T>, empty: String, row: @Composable (T) -> Unit) {
-    if (items.isEmpty()) {
-        Text(empty, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        return
-    }
-    ForensimCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = Spacing.md, vertical = Spacing.xs)) {
-        items.forEachIndexed { i, item ->
-            if (i > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            row(item)
+        Spacer(Modifier.height(Spacing.sm))
+        // Chips instead of one long line, so the class and join date never wrap mid-date.
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (c.classLabel.isNotBlank()) AccentChip(c.classLabel, Accent.INDIGO, icon = PhIcons.UsersThree)
+            dateOnly(c.joinedAt)?.let { AccentChip("Joined $it", Accent.TEAL, icon = PhIcons.CalendarCheck) }
         }
     }
 }
 
 @Composable
-private fun QuizRow(q: StudentQuizResult, practice: Boolean, onClick: () -> Unit) {
-    val cs = MaterialTheme.colorScheme
-    Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = Spacing.sm),
-        verticalAlignment = Alignment.CenterVertically,
+private fun CountText(text: String) {
+    Text(text, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@Composable
+private fun EmptyLine(text: String) {
+    Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(bottom = Spacing.sm))
+}
+
+@Composable
+private fun FilterPill(text: String, accent: Accent, icon: androidx.compose.ui.graphics.vector.ImageVector, on: Boolean, onClick: () -> Unit) {
+    val c = accent.colors()
+    androidx.compose.material3.Surface(
+        onClick = onClick, shape = CircleShape,
+        color = if (on) c.content else c.container,
+        contentColor = if (on) MaterialTheme.colorScheme.surface else c.content,
+        modifier = Modifier.semantics { selected = on },
     ) {
-        Column(Modifier.weight(1f)) {
-            Text(q.quiz.title, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            val detail = when {
-                q.submittedAt != null && practice && q.attempts > 1 -> "Best of ${q.attempts} attempts · last ${dateTime(q.submittedAt)}"
-                q.submittedAt != null -> dateTime(q.submittedAt)
-                else -> null
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
+            Text(text, style = MaterialTheme.typography.labelLarge)
+        }
+    }
+}
+
+/** Score in a coloured pill: green when passed, red when failed. */
+@Composable
+private fun ScorePill(text: String, passed: Boolean) {
+    val c = (if (passed) Accent.EMERALD else Accent.ROSE).colors()
+    androidx.compose.material3.Surface(shape = CircleShape, color = c.container, contentColor = c.content,
+        border = androidx.compose.foundation.BorderStroke(1.dp, c.border)) {
+        Text(text, style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = com.forensim.app.core.designsystem.TabularNumbers),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp))
+    }
+}
+
+@Composable
+private fun QuizResultCard(q: StudentQuizResult, practice: Boolean, onClick: () -> Unit) {
+    val o = q.outcome
+    val (accent, icon) = when (o) {
+        Outcome.PASSED -> Accent.EMERALD to PhIcons.CheckCircle
+        Outcome.FAILED -> Accent.ROSE to PhIcons.XCircle
+        Outcome.MISSED -> Accent.ROSE to PhIcons.Clock
+        Outcome.NOT_TAKEN -> Accent.AMBER to PhIcons.Clock
+    }
+    val details = when (o) {
+        Outcome.PASSED, Outcome.FAILED -> listOfNotNull(
+            if (o == Outcome.PASSED) "Passed" else "Failed",
+            if (q.status == QuizStatus.LATE) "late" else null,
+            if (practice && q.attempts > 1) "best of ${q.attempts}" else null,
+            dateTime(q.submittedAt),
+        ).joinToString(" · ")
+        Outcome.MISSED -> "Missed · the quiz closed before they took it"
+        Outcome.NOT_TAKEN -> if (q.status == QuizStatus.IN_PROGRESS) "In progress" else "Not taken yet"
+    }
+    ListItemCard(
+        title = q.quiz.title, details = details,
+        modifier = Modifier.padding(bottom = Spacing.xs),
+        onClick = onClick,
+        leading = { AccentIconTile(icon, accent, size = 44.dp) },
+        trailing = {
+            when {
+                q.score != null -> ScorePill(q.score.outOf(q.maxScore), o == Outcome.PASSED)
+                o == Outcome.MISSED -> StatusChip("Missed", Tone.ERROR)
+                q.status == QuizStatus.IN_PROGRESS -> StatusChip("In progress", Tone.ATTENTION)
+                else -> StatusChip("Not taken", Tone.NEUTRAL)
             }
-            Text(listOfNotNull(if (q.score == null || q.status == QuizStatus.LATE) q.status.label else null, detail).joinToString(" · "),
-                style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-        }
-        Spacer(Modifier.width(Spacing.sm))
-        when {
-            q.score != null -> Text(q.score.outOf(q.maxScore), style = MaterialTheme.typography.titleSmall)
-            q.status == QuizStatus.MISSED -> StatusChip("Missed", Tone.ERROR)
-            q.status == QuizStatus.IN_PROGRESS -> StatusChip("In progress", Tone.ATTENTION)
-            else -> StatusChip("Not taken", Tone.NEUTRAL)
-        }
-        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null, tint = cs.onSurfaceVariant)
-    }
+        },
+    )
 }
 
 @Composable
-private fun LessonRow(l: StudentLessonResult) {
-    val cs = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth().padding(vertical = Spacing.sm), verticalAlignment = Alignment.CenterVertically) {
-        if (l.completedAt != null) Icon(Icons.Filled.CheckCircle, contentDescription = "Completed", tint = ForensimTheme.colors.success, modifier = Modifier.size(20.dp))
-        else Icon(Icons.Outlined.RadioButtonUnchecked, contentDescription = "Not completed", tint = cs.outline, modifier = Modifier.size(20.dp))
-        Spacer(Modifier.width(Spacing.sm))
-        Column(Modifier.weight(1f)) {
-            Text("${l.lesson.position}. ${l.lesson.title}", style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(dateTime(l.completedAt)?.let { "Completed $it" } ?: "Not completed yet", style = MaterialTheme.typography.bodySmall,
-                color = cs.onSurfaceVariant)
-        }
-    }
+private fun LessonResultCard(l: StudentLessonResult) {
+    val done = l.completedAt != null
+    ListItemCard(
+        title = l.lesson.title,
+        details = "Lesson ${l.lesson.position} · " + (dateTime(l.completedAt)?.let { "Completed $it" } ?: "Not completed yet"),
+        modifier = Modifier.padding(bottom = Spacing.xs),
+        leading = { NumberBadge(l.lesson.position, if (done) Accent.EMERALD else Accent.INDIGO) },
+        trailing = {
+            if (done) Icon(PhIcons.CheckCircle, contentDescription = "Completed", tint = ForensimTheme.colors.success, modifier = Modifier.size(22.dp))
+            else Icon(PhIcons.Clock, contentDescription = "Not completed", tint = MaterialTheme.colorScheme.outline, modifier = Modifier.size(22.dp))
+        },
+        dimmed = !done,
+    )
 }
 
 @Composable
-private fun CaseRow(a: SimulationAttempt) {
-    Row(Modifier.fillMaxWidth().padding(vertical = Spacing.sm), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(caseLabel(a), style = MaterialTheme.typography.bodyLarge)
-            dateTime(a.submittedAt)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        }
-        Text(a.score?.outOf(a.maxScore) ?: "—", style = MaterialTheme.typography.titleSmall)
-    }
+private fun CaseResultCard(a: SimulationAttempt) {
+    val passed = a.score != null && a.maxScore != null && a.maxScore > 0 && a.score / a.maxScore >= PASS_MARK
+    ListItemCard(
+        title = caseLabel(a),
+        details = dateTime(a.submittedAt) ?: "",
+        modifier = Modifier.padding(bottom = Spacing.xs),
+        leading = { AccentIconTile(PhIcons.Detective, Accent.VIOLET, size = 44.dp) },
+        trailing = { a.score?.let { ScorePill(it.outOf(a.maxScore), passed) } },
+    )
 }

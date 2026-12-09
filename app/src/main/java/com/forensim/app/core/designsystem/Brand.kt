@@ -60,14 +60,14 @@ import androidx.compose.ui.unit.sp
 /** Icon for each curriculum module (by slug). */
 @Suppress("DEPRECATION")
 fun moduleIcon(slug: String): ImageVector = when (slug) {
-    "photography" -> Icons.Outlined.CameraAlt
-    "personal-identification" -> Icons.Outlined.Fingerprint
-    "chemistry-toxicology" -> Icons.Outlined.Science
-    "questioned-documents" -> Icons.Outlined.Description
-    "polygraph" -> Icons.Outlined.MonitorHeart
-    "ballistics" -> Icons.Outlined.GpsFixed
-    "crime-scene-investigation" -> Icons.Outlined.ManageSearch
-    else -> Icons.Outlined.School
+    "photography" -> PhIcons.Camera
+    "personal-identification" -> PhIcons.Fingerprint
+    "chemistry-toxicology" -> PhIcons.Flask
+    "questioned-documents" -> PhIcons.FileMagnifyingGlass
+    "polygraph" -> PhIcons.Heartbeat
+    "ballistics" -> PhIcons.Crosshair
+    "crime-scene-investigation" -> PhIcons.Detective
+    else -> PhIcons.GraduationCap
 }
 
 /** Rounded tonal square holding an icon; used for modules and quick actions. */

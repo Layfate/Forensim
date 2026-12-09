@@ -19,6 +19,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxSize
+import com.forensim.app.core.designsystem.SuccessToastHost
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -169,6 +171,7 @@ data class TeachingData(
     fun isUnlocked(k: CourseClass, l: Lesson) = com.forensim.app.core.model.LessonUnlock(k.id, l.id) in lessonUnlocks
     /** Professor-made quizzes assigned to this class (made here or shared from another class). */
     fun classQuizzes(k: CourseClass) = quizzes.filter { it.classId != null && it.isInClass(k.id) }
+        .sortedByDescending { it.createdAt.orEmpty() }
     /** Built-in quizzes of the subject, which the professor can unlock for the class. */
     fun sharedQuizzes(k: CourseClass) = allSharedQuizzes(k).filterNot { isQuizHidden(k, it) }
     /** Built-in quizzes removed from this class, which can be put back. */
@@ -185,6 +188,14 @@ data class TeachingData(
 class ProfessorViewModel(private val c: AppContainer) : ViewModel() {
     var state by mutableStateOf<Load<TeachingData>>(Load.Loading); private set
     var message by mutableStateOf<String?>(null)
+    /** Success message shown at the top of every professor screen (quiz published, PDF uploaded). */
+    var toast by mutableStateOf<com.forensim.app.core.designsystem.ToastData?>(null)
+    /** Quiz the toast's "View" opens. */
+    var toastQuizId by mutableStateOf<String?>(null)
+    /** Admin announcement (system_settings.system_notice), shown on Home; null when blank. */
+    var notice by mutableStateOf<String?>(null); private set
+    /** The quiz just published: listed first and outlined for a moment on the class page. */
+    var highlightQuizId by mutableStateOf<String?>(null)
     var publishing by mutableStateOf(false); private set
     var publishError by mutableStateOf<String?>(null)
 
@@ -209,6 +220,7 @@ class ProfessorViewModel(private val c: AppContainer) : ViewModel() {
                 val lu = async { c.staff.lessonUnlocks(classIds).toSet() }
                 val qu = async { c.staff.quizUnlocks(classIds).toSet() }
                 val hq = async { c.staff.hiddenQuizzes(classIds).toSet() }
+                launch { notice = c.learning.systemNotice() }
                 Load.Ready(TeachingData(courses.await(), classes, roster, profiles.await(), modules.await().sortedBy { it.position },
                     lessons.await(), quizzes.await(), qa.await().filter { it.studentId in ids },
                     sa.await().filter { it.studentId in ids }, pr.await(), subjects.await(), lu.await(), qu.await(), hq.await()))
@@ -494,7 +506,8 @@ class ProfessorViewModel(private val c: AppContainer) : ViewModel() {
             try {
                 val moduleId = k.moduleId ?: throw ApiException(400, "This class has no subject.")
                 c.staff.uploadPdfLesson(moduleId, title.trim(), minutes, pdf, classId = k.id)
-                message = "\"${title.trim()}\" is unlocked for ${k.name}"
+                toastQuizId = null
+                toast = com.forensim.app.core.designsystem.ToastData("PDF lesson uploaded", "\"${title.trim()}\" is unlocked for ${k.name}.")
                 load(); onDone()
             } catch (e: ApiException) {
                 publishError = e.message
@@ -556,12 +569,22 @@ class ProfessorViewModel(private val c: AppContainer) : ViewModel() {
                 val moduleId = k.moduleId ?: throw ApiException(400, "This class has no subject.")
                 val quiz = c.staff.createQuiz(moduleId, title.trim(), graded, minutes, opensAt, closesAt, questions, classId = k.id)
                 val extra = alsoIn.filter { it.id != k.id }
-                message = if (extra.isEmpty()) "Quiz \"${title.trim()}\" is open in ${k.name}" else try {
-                    c.staff.setQuizClasses(quiz.id, listOf(k.id) + extra.map { it.id })
-                    "Quiz \"${title.trim()}\" is open in ${extra.size + 1} classes"
+                val sharedOk = extra.isEmpty() || try {
+                    c.staff.setQuizClasses(quiz.id, listOf(k.id) + extra.map { it.id }); true
                 } catch (e: ApiException) {
-                    "Quiz published in ${k.name}, but it couldn't be added to the other classes: ${e.message}. Add them from the quiz page."
+                    message = "The quiz is in ${k.name}, but it couldn't be added to the other classes: ${e.message}. Add them from the quiz page."
+                    false
                 }
+                val where = if (sharedOk && extra.isNotEmpty()) (listOf(k) + extra).joinToString(", ") { it.name.substringAfter(" · ") }
+                    else k.name
+                toastQuizId = quiz.id
+                highlightQuizId = quiz.id
+                toast = com.forensim.app.core.designsystem.ToastData(
+                    title = if (graded) "Graded quiz published" else "Practice quiz published",
+                    body = if (opensAt != null && opensAt.isAfter(java.time.Instant.now())) "\"${title.trim()}\" is scheduled in $where. Students were notified."
+                        else "\"${title.trim()}\" is now open in $where. Students were notified.",
+                    actionLabel = "View",
+                )
                 load(); onDone()
             } catch (e: ApiException) {
                 publishError = e.message
@@ -642,6 +665,7 @@ fun ProfessorApp(user: UserAccount) {
         },
         showNavigation = showBar,
     ) {
+      androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()) {
         NavHost(
             nav,
             startDestination = ProfHomeRoute,
@@ -751,6 +775,10 @@ fun ProfessorApp(user: UserAccount) {
             composable<ControlsRoute> { ControlSettingsScreen(onBack = { nav.popBackStack() }) }
             composable<ProfReportsRoute> { com.forensim.app.feature.report.ReportReviewScreen(onBack = { nav.popBackStack() }) }
         }
+        // "Quiz published" / "PDF uploaded" confirmation, on top of whichever screen comes back.
+        SuccessToastHost(vm.toast, onDismiss = { vm.toast = null },
+            onAction = { vm.toastQuizId?.let { nav.navigate(ProfQuizRoute(it)) } })
+      }
     }
 }
 
@@ -783,17 +811,18 @@ private fun ProfessorHome(
     }) { inner ->
         LoadContent(vm.state, vm::load, Modifier.padding(inner)) { d, _ ->
             WorkspaceList(Modifier.padding(inner)) {
+                vm.notice?.let { n -> item("notice") { Banner(n, Tone.NEUTRAL, com.forensim.app.core.designsystem.PhIcons.Megaphone) } }
                 vm.message?.let { m -> item("feedback") { Banner(m, Tone.PRIMARY) } }
                 item("assistant") { AssistantCard(onClick = openTutor, subtitle = stringResource(R.string.assistant_prof_sub)) }
                 item("publish") {
                     SectionHeader(stringResource(R.string.publish))
                     Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                        PublishTile(stringResource(R.string.upload_pdf), Icons.Outlined.PictureAsPdf, openUpload, Modifier.weight(1f))
-                        PublishTile(stringResource(R.string.new_quiz), Icons.Outlined.Quiz, openQuizBuilder, Modifier.weight(1f))
+                        PublishTile(stringResource(R.string.upload_pdf), com.forensim.app.core.designsystem.PhIcons.FilePdf, openUpload, Modifier.weight(1f))
+                        PublishTile(stringResource(R.string.new_quiz), com.forensim.app.core.designsystem.PhIcons.Exam, openQuizBuilder, Modifier.weight(1f))
                     }
                     Spacer(Modifier.height(Spacing.sm))
                     // Full width: a third tile in the row above would squeeze every label.
-                    PublishTile("Generate a case", Icons.Outlined.QrCode2, openCaseBuilder, Modifier.fillMaxWidth(),
+                    PublishTile("Generate a case", com.forensim.app.core.designsystem.PhIcons.QrCode, openCaseBuilder, Modifier.fillMaxWidth(),
                         subtitle = "A crime scene students open with a code or QR")
                     if (d.classes.isEmpty()) {
                         Spacer(Modifier.height(Spacing.sm))

@@ -235,6 +235,11 @@ class StudentDashboardViewModel(private val c: AppContainer) : ViewModel() {
             while (isActive) {
                 kotlinx.coroutines.delay(60_000)
                 refreshNotificationsNow()
+                // Pick up a new or removed admin notice without reopening Home.
+                val ready = state as? Load.Ready
+                if (ready != null) runCatching { c.learning.systemNotice() }.onSuccess { n ->
+                    if (n != ready.data.notice) state = Load.Ready(ready.data.copy(notice = n))
+                }
             }
         }
     }
@@ -360,7 +365,7 @@ fun HomeScreen(
             containerColor = MaterialTheme.colorScheme.primaryContainer,
             contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
         ) {
-            Icon(Icons.Outlined.AutoAwesome, contentDescription = stringResource(R.string.ai_assistant), modifier = Modifier.size(26.dp))
+            Icon(com.forensim.app.core.designsystem.PhIcons.Sparkle, contentDescription = stringResource(R.string.ai_assistant), modifier = Modifier.size(26.dp))
         }
     }) { padding ->
         LoadContent(vm.state, onRetry = vm::load, modifier = Modifier.padding(padding)) { d, fromCache ->
@@ -381,7 +386,7 @@ fun HomeScreen(
                     Spacer(Modifier.height(Spacing.sm))
                     OfflineBanner(fromCache, vm::load)
                     // Admin announcement (system_settings.system_notice); hidden when blank.
-                    d.notice?.let { Banner(it, Tone.NEUTRAL, Icons.Outlined.Campaign) }
+                    d.notice?.let { Banner(it, Tone.NEUTRAL, com.forensim.app.core.designsystem.PhIcons.Megaphone) }
                 }
                 if (vm.unread.isNotEmpty()) item("new-quizzes") {
                     NewQuizzesCard(vm.unread, onOpen = { n -> vm.markRead(listOf(n.id)); n.quizId?.let(openQuiz) },
@@ -409,18 +414,18 @@ fun HomeScreen(
                         val lab = com.forensim.app.core.designsystem.Accent.INDIGO.colors()
                         val ar = com.forensim.app.core.designsystem.Accent.TEAL.colors()
                         val tutor = com.forensim.app.core.designsystem.Accent.VIOLET.colors()
-                        QuickAction(Icons.Outlined._3dRotation, stringResource(R.string.home_lab), stringResource(R.string.home_lab_sub), openSimulate, Modifier.weight(1f),
+                        QuickAction(com.forensim.app.core.designsystem.PhIcons.Cube, stringResource(R.string.home_lab), stringResource(R.string.home_lab_sub), openSimulate, Modifier.weight(1f),
                             lab.container, lab.content)
-                        QuickAction(Icons.Outlined.ViewInAr, stringResource(R.string.home_ar), stringResource(R.string.home_ar_sub), openAr, Modifier.weight(1f),
+                        QuickAction(com.forensim.app.core.designsystem.PhIcons.CubeFocus, stringResource(R.string.home_ar), stringResource(R.string.home_ar_sub), openAr, Modifier.weight(1f),
                             ar.container, ar.content)
-                        QuickAction(Icons.Outlined.AutoAwesome, stringResource(R.string.home_tutor), stringResource(R.string.home_tutor_sub), openTutor, Modifier.weight(1f),
+                        QuickAction(com.forensim.app.core.designsystem.PhIcons.Sparkle, stringResource(R.string.home_tutor), stringResource(R.string.home_tutor_sub), openTutor, Modifier.weight(1f),
                             tutor.container, tutor.content)
                     }
                 }
                 val waiting = d.subjects.filter { it.pending }
                 if (waiting.isNotEmpty()) item("waiting") {
                     Spacer(Modifier.height(Spacing.sm))
-                    Banner("Waiting for your professor to approve: " + waiting.joinToString(", ") { it.title }, Tone.ATTENTION, Icons.Outlined.HourglassTop)
+                    Banner("Waiting for your professor to approve: " + waiting.joinToString(", ") { it.title }, Tone.ATTENTION, com.forensim.app.core.designsystem.PhIcons.Hourglass)
                 }
                 val joined = d.subjects.filterNot { it.pending }
                 if (joined.isNotEmpty()) item("subjects") {
@@ -441,7 +446,7 @@ fun HomeScreen(
                         val notYet = q.window() == QuizWindow.NOT_YET_OPEN
                         ForensimCard(onClick = { openQuiz(q.id) }) {
                             Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm), verticalAlignment = Alignment.CenterVertically) {
-                                com.forensim.app.core.designsystem.AccentIconTile(Icons.Outlined.AssignmentTurnedIn,
+                                com.forensim.app.core.designsystem.AccentIconTile(com.forensim.app.core.designsystem.PhIcons.Exam,
                                     if (open) com.forensim.app.core.designsystem.Accent.AMBER else if (notYet) com.forensim.app.core.designsystem.Accent.SKY
                                     else com.forensim.app.core.designsystem.Accent.ROSE, size = 40.dp)
                                 Column(Modifier.weight(1f)) {
@@ -608,7 +613,7 @@ private fun TermOfTheDayCard(term: Pair<String, String>, modifier: Modifier, onN
             Modifier.align(Alignment.Center).fillMaxWidth().padding(horizontal = Spacing.lg, vertical = Spacing.lg),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            IconTile(Icons.Outlined.Lightbulb, size = 48.dp, container = cs.surface, content = cs.onTertiaryContainer)
+            IconTile(com.forensim.app.core.designsystem.PhIcons.Lightbulb, size = 48.dp, container = cs.surface, content = cs.onTertiaryContainer)
             Spacer(Modifier.height(Spacing.md))
             Text(term.first, style = MaterialTheme.typography.headlineSmall, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center, color = cs.onSurface)
@@ -785,7 +790,7 @@ private fun NotificationBell(unread: Int, onClick: () -> Unit) {
             if (unread > 0) androidx.compose.material3.Badge(containerColor = com.forensim.app.core.designsystem.Accent.ROSE.colors().content,
                 contentColor = MaterialTheme.colorScheme.surface) { Text(if (unread > 9) "9+" else "$unread") }
         }) {
-            Icon(if (unread > 0) androidx.compose.material.icons.Icons.Filled.Notifications else androidx.compose.material.icons.Icons.Outlined.Notifications,
+            Icon(if (unread > 0) com.forensim.app.core.designsystem.PhIcons.BellRinging else com.forensim.app.core.designsystem.PhIcons.Bell,
                 contentDescription = null, tint = MaterialTheme.colorScheme.onSurface)
         }
     }
@@ -802,7 +807,7 @@ private fun NewQuizzesCard(
     val c = accent.colors()
     com.forensim.app.core.designsystem.AccentCard(accent, contentPadding = androidx.compose.foundation.layout.PaddingValues(Spacing.md)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            com.forensim.app.core.designsystem.AccentIconTile(androidx.compose.material.icons.Icons.Outlined.NotificationsActive, accent, size = 36.dp)
+            com.forensim.app.core.designsystem.AccentIconTile(com.forensim.app.core.designsystem.PhIcons.BellRinging, accent, size = 36.dp)
             Spacer(Modifier.width(Spacing.sm))
             Column(Modifier.weight(1f)) {
                 Text(if (unread.size == 1) "New quiz from your professor" else "${unread.size} new quizzes",
@@ -858,7 +863,7 @@ private fun NotificationsSheet(vm: StudentDashboardViewModel, onDismiss: () -> U
                         containerColor = if (n.unread) accent.colors().card else MaterialTheme.colorScheme.surfaceContainer,
                         borderColor = if (n.unread) accent.colors().border else MaterialTheme.colorScheme.outlineVariant) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                            com.forensim.app.core.designsystem.AccentIconTile(Icons.Outlined.Quiz, accent, size = 36.dp)
+                            com.forensim.app.core.designsystem.AccentIconTile(com.forensim.app.core.designsystem.PhIcons.Exam, accent, size = 36.dp)
                             Column(Modifier.weight(1f)) {
                                 Text(n.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 Text(n.body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
