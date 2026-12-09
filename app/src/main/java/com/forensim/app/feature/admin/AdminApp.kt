@@ -16,7 +16,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.Assessment
+import androidx.compose.material.icons.outlined.CoPresent
+import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.ManageAccounts
@@ -41,7 +44,16 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.forensim.app.AppContainer
+import com.forensim.app.core.designsystem.Accent
+import com.forensim.app.core.designsystem.AccentChip
 import com.forensim.app.core.designsystem.Banner
+import com.forensim.app.core.designsystem.colors
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import com.forensim.app.core.designsystem.ForensimCard
 import com.forensim.app.core.designsystem.Load
 import com.forensim.app.core.designsystem.LoadContent
@@ -100,10 +112,13 @@ class AdminViewModel(private val c: AppContainer) : ViewModel() {
         }
     }
 
-    fun setRole(u: AdminUser, role: Role, status: String) {
+    /** Archives (deactivates) or restores an account. Roles never change here: see admin_set_role. */
+    fun setArchived(u: AdminUser, archived: Boolean) {
+        val role = Role.from(u.role) ?: return
         viewModelScope.launch {
             message = try {
-                c.staff.adminSetRole(u.userId, role, status); load(); "Updated ${u.fullName.ifBlank { u.email }}"
+                c.staff.adminSetRole(u.userId, role, if (archived) "archived" else "active"); load()
+                (if (archived) "Archived " else "Restored ") + u.fullName.ifBlank { u.email ?: "account" }
             } catch (e: ApiException) { e.message }
         }
     }
@@ -127,14 +142,6 @@ class AdminViewModel(private val c: AppContainer) : ViewModel() {
         }
     }
 
-    fun deleteAccount(u: AdminUser) {
-        viewModelScope.launch {
-            message = try {
-                c.staff.adminDeleteUser(u.userId); load(); "Deleted ${u.fullName.ifBlank { u.email ?: "account" }}"
-            } catch (e: ApiException) { e.message }
-        }
-    }
-
     fun saveSetting(key: String, value: kotlinx.serialization.json.JsonElement) {
         viewModelScope.launch {
             message = try { c.staff.updateSetting(key, value); load(); "Setting saved" } catch (e: ApiException) { e.message }
@@ -151,12 +158,12 @@ private enum class AdminTab(val label: String, val icon: androidx.compose.ui.gra
 fun AdminApp(user: UserAccount) {
     val vm = appViewModel { AdminViewModel(it) }
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    var pending by remember { mutableStateOf<Triple<AdminUser, Role, String>?>(null) }
+    var archiving by remember { mutableStateOf<AdminUser?>(null) }
+    var category by rememberSaveable { mutableStateOf(UserCategory.STUDENTS) }
     var showProfile by rememberSaveable { mutableStateOf(false) }
     var showReports by rememberSaveable { mutableStateOf(false) }
     var userQuery by rememberSaveable { mutableStateOf("") }
     var creating by rememberSaveable { mutableStateOf(false) }
-    var deleting by remember { mutableStateOf<AdminUser?>(null) }
     val current = AdminTab.entries[tab]
     val tabStates = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     androidx.activity.compose.BackHandler(showProfile) { showProfile = false }
@@ -186,7 +193,7 @@ fun AdminApp(user: UserAccount) {
                     WorkspaceList(Modifier.padding(inner)) {
                         item("overview") {
                             val description = when (current) {
-                                AdminTab.USERS -> "Find accounts, review access and manage roles."
+                                AdminTab.USERS -> "Students sign up themselves. Add professor accounts here, and archive accounts that are no longer used."
                                 AdminTab.COURSES -> "Review courses, class join codes and assigned professors."
                                 AdminTab.REPORTS -> "Track activity across classes, assessments and the AI tutor."
                                 AdminTab.AUDIT -> "Review recorded changes made by administrators."
@@ -198,50 +205,29 @@ fun AdminApp(user: UserAccount) {
                         when (current) {
                             AdminTab.USERS -> {
                                 item("user-add") {
-                                    PrimaryButton("Add account", onClick = { vm.accountError = null; creating = true },
+                                    PrimaryButton("Add professor account", onClick = { vm.accountError = null; creating = true },
                                         modifier = Modifier.fillMaxWidth())
+                                }
+                                item("user-categories") {
+                                    UserCategoryTabs(category, counts = UserCategory.entries.associateWith { c -> d.users.count(c::matches) }) { category = it }
                                 }
                                 item("user-search") {
                                     OutlinedTextField(
                                         value = userQuery, onValueChange = { userQuery = it },
-                                        label = { Text("Search by name or email") }, singleLine = true,
+                                        label = { Text("Search ${category.label.lowercase()} by name or email") }, singleLine = true,
                                         modifier = Modifier.fillMaxWidth(),
                                     )
                                 }
                                 val query = userQuery.trim()
-                                val users = d.users.filter { it.fullName.contains(query, ignoreCase = true) ||
+                                val users = d.users.filter(category::matches).filter { it.fullName.contains(query, ignoreCase = true) ||
                                     it.email.orEmpty().contains(query, ignoreCase = true) }
-                                if (users.isEmpty()) item("empty-users") { Banner("No matching accounts.", Tone.NEUTRAL) }
+                                if (users.isEmpty()) item("empty-users") {
+                                    Banner(if (query.isNotEmpty()) "No matching accounts." else category.empty, Tone.NEUTRAL)
+                                }
                                 items(users, key = { it.userId }) { u ->
-                                    ForensimCard {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Column(Modifier.weight(1f)) {
-                                                Text(u.fullName.ifBlank { "(no name)" }, style = MaterialTheme.typography.titleSmall)
-                                                Text(u.email ?: "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                            }
-                                            StatusChip(if (u.status == "active") "Active" else "Suspended", if (u.status == "active") Tone.SUCCESS else Tone.ERROR)
-                                        }
-                                        Spacer(Modifier.height(Spacing.sm))
-                                        androidx.compose.foundation.layout.FlowRow(
-                                            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
-                                            verticalArrangement = Arrangement.Center,
-                                        ) {
-                                            Role.entries.forEach { r ->
-                                                FilterChip(selected = u.role.equals(r.name, true), onClick = {
-                                                    if (!u.role.equals(r.name, true)) pending = Triple(u, r, u.status)
-                                                }, label = { Text(r.label) }, enabled = u.userId != user.id)
-                                            }
-                                            if (u.userId != user.id) {
-                                                TextButton(onClick = { pending = Triple(u, Role.from(u.role) ?: Role.STUDENT, if (u.status == "active") "suspended" else "active") }) {
-                                                    Text(if (u.status == "active") "Suspend" else "Reactivate")
-                                                }
-                                                TextButton(onClick = { deleting = u },
-                                                    colors = androidx.compose.material3.ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
-                                                    Text("Delete")
-                                                }
-                                            }
-                                        }
-                                    }
+                                    UserCard(u, isMe = u.userId == user.id,
+                                        onArchive = { archiving = u },
+                                        onRestore = { vm.setArchived(u, archived = false) })
                                 }
                             }
                             AdminTab.COURSES -> {
@@ -306,39 +292,103 @@ fun AdminApp(user: UserAccount) {
         }
     }
     if (creating) CreateAccountDialog(vm, onDismiss = { creating = false })
-    deleting?.let { u ->
+    archiving?.let { u ->
         AlertDialog(
-            onDismissRequest = { deleting = null },
-            title = { Text("Delete account?") },
-            text = { Text("${u.fullName.ifBlank { u.email ?: "This account" }} and all of their progress, quiz attempts and case results will be permanently deleted. This cannot be undone. To keep their history, suspend the account instead.") },
-            confirmButton = {
-                TextButton(onClick = { vm.deleteAccount(u); deleting = null },
-                    colors = androidx.compose.material3.ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Delete permanently") }
-            },
-            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
-        )
-    }
-    pending?.let { (u, role, status) ->
-        val action = when {
-            status == u.status -> "Change role"
-            status == "suspended" -> "Suspend account"
-            else -> "Reactivate account"
-        }
-        AlertDialog(
-            onDismissRequest = { pending = null },
-            title = { Text(action) },
-            text = { Text("${u.fullName.ifBlank { u.email ?: "This account" }} will be ${status.lowercase()} with the ${role.label} role. The change is recorded in the audit log.") },
-            confirmButton = {
-                TextButton(
-                    onClick = { vm.setRole(u, role, status); pending = null },
-                    colors = androidx.compose.material3.ButtonDefaults.textButtonColors(
-                        contentColor = if (status != u.status && status == "suspended") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface),
-                ) { Text(action) }
-            },
-            dismissButton = { TextButton(onClick = { pending = null }) { Text("Cancel") } },
+            onDismissRequest = { archiving = null },
+            title = { Text("Archive account?") },
+            text = { Text("${u.fullName.ifBlank { u.email ?: "This account" }} will be inactive and can't sign in. Their classes, progress, quiz attempts and case results are kept, and you can restore the account at any time from Archived.") },
+            confirmButton = { TextButton(onClick = { vm.setArchived(u, archived = true); archiving = null }) { Text("Archive") } },
+            dismissButton = { TextButton(onClick = { archiving = null }) { Text("Cancel") } },
         )
     }
 }
+
+/** The account lists: one tab per role, plus archived (inactive) accounts of any role. */
+private enum class UserCategory(val label: String, val accent: Accent, val icon: androidx.compose.ui.graphics.vector.ImageVector, val empty: String) {
+    STUDENTS("Students", Accent.SKY, Icons.Outlined.School, "No student accounts yet. Students create their own account in the app."),
+    PROFESSORS("Professors", Accent.VIOLET, Icons.Outlined.CoPresent, "No professor accounts yet. Add one with \"Add professor account\"."),
+    ADMINS("Admins", Accent.AMBER, Icons.Outlined.AdminPanelSettings, "No other administrators."),
+    ARCHIVED("Archived", Accent.ROSE, Icons.Outlined.Inventory2, "No archived accounts.");
+
+    fun matches(u: AdminUser): Boolean = when (this) {
+        ARCHIVED -> u.status != "active"
+        STUDENTS -> u.status == "active" && u.role.equals("student", true)
+        PROFESSORS -> u.status == "active" && u.role.equals("professor", true)
+        ADMINS -> u.status == "active" && u.role.equals("admin", true)
+    }
+}
+
+private fun roleAccent(role: String) = when (role.lowercase()) {
+    "professor" -> Accent.VIOLET
+    "admin" -> Accent.AMBER
+    else -> Accent.SKY
+}
+
+@Composable
+private fun UserCategoryTabs(selected: UserCategory, counts: Map<UserCategory, Int>, onSelect: (UserCategory) -> Unit) {
+    androidx.compose.foundation.layout.FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+        verticalArrangement = Arrangement.spacedBy(Spacing.xs),
+    ) {
+        UserCategory.entries.forEach { c ->
+            val on = c == selected
+            val colors = c.accent.colors()
+            androidx.compose.material3.Surface(
+                onClick = { onSelect(c) },
+                shape = androidx.compose.foundation.shape.CircleShape,
+                color = if (on) colors.content else colors.container,
+                contentColor = if (on) MaterialTheme.colorScheme.surface else colors.content,
+                modifier = Modifier.semantics { this.selected = on },
+            ) {
+                Row(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    androidx.compose.material3.Icon(c.icon, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Text("${c.label} · ${counts[c] ?: 0}", style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UserCard(u: AdminUser, isMe: Boolean, onArchive: () -> Unit, onRestore: () -> Unit) {
+    val archived = u.status != "active"
+    val accent = if (archived) Accent.ROSE else roleAccent(u.role)
+    val role = Role.from(u.role)?.label ?: u.role
+    ForensimCard {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+            val c = roleAccent(u.role).colors()
+            androidx.compose.foundation.layout.Box(
+                Modifier.size(42.dp).clip(androidx.compose.foundation.shape.CircleShape).background(c.container),
+                contentAlignment = Alignment.Center,
+            ) {
+                val initials = u.fullName.ifBlank { u.email.orEmpty() }.split(' ', '.', '@').filter { it.isNotBlank() && it.first().isLetter() }
+                    .take(2).joinToString("") { it.first().uppercase() }.ifEmpty { "?" }
+                Text(initials, style = MaterialTheme.typography.titleSmall, color = c.content)
+            }
+            Column(Modifier.weight(1f)) {
+                Text(u.fullName.ifBlank { "(no name)" } + if (isMe) " (you)" else "", style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                Text(u.email ?: "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            }
+            AccentChip(if (archived) "Archived" else role, accent)
+        }
+        if (!isMe) {
+            Spacer(Modifier.height(Spacing.xs))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Joined ${fmtDay(u.createdAt)}", style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                if (archived) TextButton(onClick = onRestore) { Text("Restore") }
+                else TextButton(onClick = onArchive) { Text("Archive") }
+            }
+        }
+    }
+}
+
+private fun fmtDay(iso: String) = runCatching {
+    OffsetDateTime.parse(iso).atZoneSameInstant(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("d MMM yyyy"))
+}.getOrDefault("")
 
 @Composable
 private fun SettingsPanel(d: AdminData, vm: AdminViewModel, onProfile: () -> Unit) {
@@ -371,12 +421,13 @@ private fun CreateAccountDialog(vm: AdminViewModel, onDismiss: () -> Unit) {
     var name by rememberSaveable { mutableStateOf("") }
     var email by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
-    var role by rememberSaveable { mutableStateOf(Role.STUDENT) }
+    // Students sign up themselves; administrators create staff accounts only.
+    var role by rememberSaveable { mutableStateOf(Role.PROFESSOR) }
     val emailOk = Regex("""^[^@\s]+@[^@\s]+\.[^@\s]+$""").matches(email.trim())
     val passwordOk = com.forensim.app.core.auth.PasswordPolicy.isValid(password)
     AlertDialog(
         onDismissRequest = { if (!vm.accountBusy) onDismiss() },
-        title = { Text("Add account") },
+        title = { Text(if (role == Role.ADMIN) "Add administrator account" else "Add professor account") },
         text = {
             Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) {
                 OutlinedTextField(name, { name = it }, label = { Text("Full name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -387,10 +438,12 @@ private fun CreateAccountDialog(vm: AdminViewModel, onDismiss: () -> Unit) {
                     supportingText = { Text("10+ characters with upper and lower case, a number and a symbol. Share it privately; they can change it after signing in.") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), modifier = Modifier.fillMaxWidth())
                 Spacer(Modifier.height(Spacing.xs))
-                Text("Role", style = MaterialTheme.typography.labelLarge)
+                Text("Account type", style = MaterialTheme.typography.labelLarge)
                 androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-                    Role.entries.forEach { r -> FilterChip(selected = role == r, onClick = { role = r }, label = { Text(r.label) }) }
+                    listOf(Role.PROFESSOR, Role.ADMIN).forEach { r -> FilterChip(selected = role == r, onClick = { role = r }, label = { Text(r.label) }) }
                 }
+                Text("Students create their own accounts in the app and can't be given a staff role.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 vm.accountError?.let { Spacer(Modifier.height(Spacing.xs)); Banner(it, Tone.ERROR) }
             }
         },

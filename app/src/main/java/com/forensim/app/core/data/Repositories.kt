@@ -250,7 +250,7 @@ class AuthRepository(
         val session = client.session.value ?: throw ApiException(401, "Not signed in")
         val roleRaw = client.rpcRaw("my_role")
         val role = Role.from((roleRaw as? JsonPrimitive)?.contentOrNull)
-            ?: throw ApiException(403, "This account is suspended. Contact your administrator.")
+            ?: throw ApiException(403, "This account is archived (inactive). Contact your administrator to restore it.")
         val profile = client.select("profiles?id=eq.${session.userId}&select=*", ListSerializer(Profile.serializer())).firstOrNull()
         val account = UserAccount(session.userId, session.email, profile?.fullName?.ifBlank { null } ?: session.email.substringBefore('@'), role)
         cache.write("account_${account.id}", AccountCache.serializer(), AccountCache.from(account))
@@ -402,11 +402,11 @@ class LearningRepository(private val client: SupabaseClient, private val cache: 
     }
 
     suspend fun quizzes(): List<Quiz> =
-        client.select("quizzes?select=*&order=created_at", ListSerializer(Quiz.serializer()))
+        client.select("quizzes?select=*,quiz_classes(class_id)&order=created_at", ListSerializer(Quiz.serializer()))
             .also { cache.write("quizzes", ListSerializer(Quiz.serializer()), it) }
 
     suspend fun quiz(id: String): Quiz =
-        client.select("quizzes?select=*&id=eq.$id", ListSerializer(Quiz.serializer())).firstOrNull()
+        client.select("quizzes?select=*,quiz_classes(class_id)&id=eq.$id", ListSerializer(Quiz.serializer())).firstOrNull()
             ?: throw ApiException(404, "Quiz not found")
 
     /** Graded questions are only returned by RLS while the student holds an attempt. */
@@ -477,6 +477,26 @@ class LearningRepository(private val client: SupabaseClient, private val cache: 
         client.select("system_settings?select=key,value&key=eq.system_notice", ListSerializer(SystemSetting.serializer()))
             .firstOrNull()?.value?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
     }.getOrNull()
+
+    // Notifications ----------------------------------------------------------------
+
+    /** The signed-in user's latest notifications, newest first. */
+    suspend fun notifications(limit: Int = 30): List<com.forensim.app.core.model.AppNotification> =
+        client.select("notifications?select=*&order=created_at.desc&limit=$limit",
+            ListSerializer(com.forensim.app.core.model.AppNotification.serializer()))
+
+    /** Marks these notifications read (all of them when [ids] is null). */
+    suspend fun markNotificationsRead(ids: Collection<Long>? = null) {
+        client.rpcRaw("mark_notifications_read", buildJsonObject {
+            put("p_ids", ids?.let { list -> buildJsonArray { list.forEach { add(JsonPrimitive(it)) } } } ?: JsonNull)
+        })
+    }
+
+    /** Fires whenever a notification for the signed-in user is added or changed (realtime). */
+    fun notificationChanges(): kotlinx.coroutines.flow.Flow<Unit> {
+        val uid = client.session.value?.userId ?: return kotlinx.coroutines.flow.emptyFlow()
+        return client.tableChanges("notifications", "user_id=eq.$uid")
+    }
 }
 
 // --------------------------------------------------------------------------- simulation
@@ -896,6 +916,14 @@ class StaffRepository(private val client: SupabaseClient) {
             })
         }, Quiz.serializer())
 
+    /** Assigns a professor-made quiz to exactly these classes (at least one, all the caller's own). */
+    suspend fun setQuizClasses(quizId: String, classIds: Collection<String>) {
+        client.rpcRaw("professor_set_quiz_classes", buildJsonObject {
+            put("p_quiz_id", quizId)
+            put("p_class_ids", buildJsonArray { classIds.distinct().forEach { add(JsonPrimitive(it)) } })
+        })
+    }
+
     /** Changes when an existing quiz opens and closes (null = no bound). */
     suspend fun setQuizSchedule(quizId: String, availableFrom: java.time.Instant?, availableUntil: java.time.Instant?): Quiz =
         client.rpc("professor_set_quiz_schedule", buildJsonObject {
@@ -932,11 +960,17 @@ class StaffRepository(private val client: SupabaseClient) {
      * Asks the ai-quiz Edge Function for a draft quiz from a [topic] and/or text extracted from a PDF.
      * Nothing is saved: the draft goes into the quiz editor for the professor to review and publish.
      */
-    suspend fun generateQuizDraft(topic: String?, sourceText: String?, count: Int, difficulty: String): GeneratedQuiz =
+    /**
+     * [types] is "choice", "fill_blank" or "mixed"; for "mixed", [fillCount] of the [count]
+     * questions are fill in the blank (the server picks half when it is null).
+     */
+    suspend fun generateQuizDraft(topic: String?, sourceText: String?, count: Int, difficulty: String,
+                                  types: String = "choice", fillCount: Int? = null): GeneratedQuiz =
         client.invokeFunction("ai-quiz", buildJsonObject {
             topic?.takeIf { it.isNotBlank() }?.let { put("topic", it.trim()) }
             sourceText?.takeIf { it.isNotBlank() }?.let { put("source_text", it) }
-            put("count", count); put("difficulty", difficulty)
+            put("count", count); put("difficulty", difficulty); put("types", types)
+            fillCount?.let { put("fill_count", it) }
         }, GeneratedQuiz.serializer())
 
     suspend fun setLessonPublished(lessonId: String, published: Boolean) {
@@ -955,10 +989,6 @@ class StaffRepository(private val client: SupabaseClient) {
             put("action", "create"); put("email", email.trim()); put("password", password)
             put("full_name", fullName.trim()); put("role", role.name.lowercase())
         }, JsonElement.serializer())
-    }
-
-    suspend fun adminDeleteUser(userId: String) {
-        client.invokeFunction("admin-users", buildJsonObject { put("action", "delete"); put("user_id", userId) }, JsonElement.serializer())
     }
 
     suspend fun adminUsers(): List<AdminUser> =
@@ -1002,8 +1032,12 @@ data class GeneratedQuiz(
 @kotlinx.serialization.Serializable
 data class GeneratedQuestion(
     val prompt: String,
-    val options: List<String>,
-    val correct: Int,
+    /** "choice" or "fill_blank". */
+    val kind: String = "choice",
+    val options: List<String> = emptyList(),
+    val correct: Int = -1,
+    /** Fill in the blank: accepted answers, main one first. */
+    val answers: List<String> = emptyList(),
     val explanation: String = "",
 )
 

@@ -317,7 +317,10 @@ fun ModuleDetailScreen(
                         FeaturePanel(m.title, m.summary, com.forensim.app.core.designsystem.moduleIcon(m.slug),
                             category = "Module ${m.position}")
 
-                        val quizzes = cat.quizzes.filter { it.moduleId == m.id }
+                        // Professor-made quizzes show in the subject of the class they were given to (one quiz
+                        // can be shared by several classes); built-in quizzes stay with their own subject.
+                        val subjectClassIds = cat.subjects.filter { it.moduleId == m.id && it.status == "active" }.map { it.classId }.toSet()
+                        val quizzes = cat.quizzes.filter { q -> q.belongsTo(m.id, subjectClassIds) }
                         Spacer(Modifier.height(Spacing.md))
                         // Chats needs an approved place in the subject's class.
                         val myClass = cat.subjects.firstOrNull { it.moduleId == m.id && it.status == "active" }

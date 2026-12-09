@@ -350,9 +350,10 @@ fun DashboardStats(vararg stats: Pair<String, String>) {
         val columnLimit = if (stats.size % 3 == 0) 3 else 2
         val columns = (maxWidth.value / (110f * fontScale)).toInt().coerceIn(1, columnLimit)
         Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-            stats.toList().chunked(columns).forEach { group ->
+            stats.toList().withIndex().chunked(columns).forEach { group ->
                 Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                    group.forEach { (label, value) -> StatTile(label, value, Modifier.weight(1f)) }
+                    // Each tile gets the next card accent, so a row of numbers reads at a glance.
+                    group.forEach { (i, stat) -> AccentStatTile(stat.first, stat.second, Accent.at(i), Modifier.weight(1f)) }
                     repeat(columns - group.size) { Spacer(Modifier.weight(1f)) }
                 }
             }

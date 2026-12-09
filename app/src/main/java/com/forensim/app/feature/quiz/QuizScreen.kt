@@ -383,7 +383,7 @@ private fun PracticeContent(vm: QuizViewModel, s: QuizStage.Practice, onDone: ()
             val hasAnswer = if (q.isFillBlank) !vm.textAnswers[q.id].isNullOrBlank() else vm.answers[q.id] != null
             ProgressRow("Practice quiz", (i + if (hasAnswer) 1f else 0f) / s.questions.size, "${i + 1} of ${s.questions.size}")
             Spacer(Modifier.height(Spacing.md))
-            PageIntro(q.prompt, category = if (q.isFillBlank) "Fill in the blank" else null)
+            PageIntro(q.prompt, category = questionTypeLabel(q, s.questions))
             if (q.isFillBlank) {
                 FillBlankInput(vm.textAnswers[q.id].orEmpty(), enabled = fb == null, result = fb?.correct,
                     onChange = { vm.textAnswers[q.id] = it }, onDone = { if (fb == null && hasAnswer) vm.checkPractice(q) })
@@ -572,7 +572,7 @@ private fun AttemptContent(vm: QuizViewModel, s: QuizStage.Attempt) {
                 val hasAnswer = if (q.isFillBlank) !vm.textAnswers[q.id].isNullOrBlank() else vm.answers[q.id] != null
                 ProgressRow("Question", (vm.index + if (hasAnswer) 1f else 0f) / s.questions.size, "${vm.index + 1} of ${s.questions.size}")
                 Spacer(Modifier.height(Spacing.md))
-                PageIntro(q.prompt, category = if (q.isFillBlank) "Fill in the blank" else null)
+                PageIntro(q.prompt, category = questionTypeLabel(q, s.questions))
                 if (q.isFillBlank) {
                     FillBlankInput(vm.textAnswers[q.id].orEmpty(), enabled = !vm.busy,
                         onChange = { vm.typeAnswer(s.attempt.id, q.id, it) },
@@ -686,5 +686,22 @@ private fun PracticeSummary(s: QuizStage.Practice, correct: Int, onRetry: () -> 
                 modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Practice again") }
             Spacer(Modifier.height(Spacing.md))
         }
+    }
+}
+
+
+/**
+ * Small label above a question. In a hybrid quiz every question says its type (and part), so
+ * students see when the quiz moves from multiple choice to fill in the blank.
+ */
+private fun questionTypeLabel(q: com.forensim.app.core.model.Question, all: List<com.forensim.app.core.model.Question>): String? {
+    val hybrid = all.any { it.isFillBlank } && all.any { !it.isFillBlank }
+    // "Part I / II" only when the professor grouped the quiz (all multiple choice first).
+    val grouped = all.indexOfLast { !it.isFillBlank } < all.indexOfFirst { it.isFillBlank }
+    return when {
+        !hybrid -> if (q.isFillBlank) "Fill in the blank" else null
+        !grouped -> if (q.isFillBlank) "Fill in the blank" else "Multiple choice"
+        q.isFillBlank -> "Part II · Fill in the blank"
+        else -> "Part I · Multiple choice"
     }
 }

@@ -157,7 +157,7 @@ data class TeachingData(
     fun pendingOf(k: CourseClass) = roster[k.id].orEmpty().filter { it.status == "pending" }
     fun name(id: String) = profiles[id]?.fullName?.ifBlank { null } ?: profiles[id]?.email ?: id.take(8)
 
-    /** Subjects this professor teaches (one class each). */
+    /** Subjects this professor teaches (one or more classes each). */
     val ownModules: List<LearningModule> get() {
         val ids = classes.mapNotNull { it.moduleId }.toSet()
         return modules.filter { it.id in ids }.sortedBy { it.position }
@@ -167,8 +167,8 @@ data class TeachingData(
     fun moduleOf(k: CourseClass) = modules.firstOrNull { it.id == k.moduleId }
     fun lessonsOf(k: CourseClass) = lessons.filter { it.moduleId == k.moduleId && it.published }.sortedBy { it.position }
     fun isUnlocked(k: CourseClass, l: Lesson) = com.forensim.app.core.model.LessonUnlock(k.id, l.id) in lessonUnlocks
-    /** Quizzes created in this class. */
-    fun classQuizzes(k: CourseClass) = quizzes.filter { it.classId == k.id }
+    /** Professor-made quizzes assigned to this class (made here or shared from another class). */
+    fun classQuizzes(k: CourseClass) = quizzes.filter { it.classId != null && it.isInClass(k.id) }
     /** Built-in quizzes of the subject, which the professor can unlock for the class. */
     fun sharedQuizzes(k: CourseClass) = allSharedQuizzes(k).filterNot { isQuizHidden(k, it) }
     /** Built-in quizzes removed from this class, which can be put back. */
@@ -176,8 +176,10 @@ data class TeachingData(
     private fun allSharedQuizzes(k: CourseClass) = quizzes.filter { it.classId == null && it.moduleId == k.moduleId }
     fun isQuizHidden(k: CourseClass, q: Quiz) = com.forensim.app.core.model.QuizUnlock(k.id, q.id) in hiddenQuizzes
     fun isQuizUnlocked(k: CourseClass, q: Quiz) = com.forensim.app.core.model.QuizUnlock(k.id, q.id) in quizUnlocks
-    /** Classes sorted by subject number. */
-    val sortedClasses: List<CourseClass> get() = classes.sortedBy { k -> moduleOf(k)?.position ?: 99 }
+    /** Classes sorted by subject number, then section. */
+    val sortedClasses: List<CourseClass> get() = classes.sortedWith(compareBy({ k -> moduleOf(k)?.position ?: 99 }, { it.name.lowercase() }))
+    /** "Forensic Photography · 4A" style label used in pickers. */
+    fun classLabel(k: CourseClass): String = k.name.ifBlank { moduleOf(k)?.title ?: "Class" }
 }
 
 class ProfessorViewModel(private val c: AppContainer) : ViewModel() {
@@ -522,12 +524,13 @@ class ProfessorViewModel(private val c: AppContainer) : ViewModel() {
     }
 
     fun generateQuiz(topic: String?, sourceText: String?, count: Int, difficulty: String,
+                     types: String, fillCount: Int?,
                      onResult: (com.forensim.app.core.data.GeneratedQuiz) -> Unit) {
         if (generating) return
         generating = true; generateError = null
         viewModelScope.launch {
             try {
-                val draft = c.staff.generateQuizDraft(topic, sourceText, count, difficulty)
+                val draft = c.staff.generateQuizDraft(topic, sourceText, count, difficulty, types, fillCount)
                 if (draft.questions.isEmpty()) generateError = "The AI didn't return any usable questions. Try again."
                 else onResult(draft)
             } catch (e: ApiException) {
@@ -538,8 +541,12 @@ class ProfessorViewModel(private val c: AppContainer) : ViewModel() {
         }
     }
 
+    /**
+     * Publishes a quiz to [k] (its home class) and also assigns it to [alsoIn], so the professor
+     * writes it once for every section that should take it.
+     */
     fun createQuiz(
-        k: CourseClass, title: String, graded: Boolean, minutes: Int?,
+        k: CourseClass, alsoIn: List<CourseClass>, title: String, graded: Boolean, minutes: Int?,
         opensAt: java.time.Instant?, closesAt: java.time.Instant?, questions: List<QuizDraftQuestion>, onDone: () -> Unit,
     ) {
         if (publishing) return
@@ -547,13 +554,36 @@ class ProfessorViewModel(private val c: AppContainer) : ViewModel() {
         viewModelScope.launch {
             try {
                 val moduleId = k.moduleId ?: throw ApiException(400, "This class has no subject.")
-                c.staff.createQuiz(moduleId, title.trim(), graded, minutes, opensAt, closesAt, questions, classId = k.id)
-                message = "Quiz \"${title.trim()}\" is open in ${k.name}"
+                val quiz = c.staff.createQuiz(moduleId, title.trim(), graded, minutes, opensAt, closesAt, questions, classId = k.id)
+                val extra = alsoIn.filter { it.id != k.id }
+                message = if (extra.isEmpty()) "Quiz \"${title.trim()}\" is open in ${k.name}" else try {
+                    c.staff.setQuizClasses(quiz.id, listOf(k.id) + extra.map { it.id })
+                    "Quiz \"${title.trim()}\" is open in ${extra.size + 1} classes"
+                } catch (e: ApiException) {
+                    "Quiz published in ${k.name}, but it couldn't be added to the other classes: ${e.message}. Add them from the quiz page."
+                }
                 load(); onDone()
             } catch (e: ApiException) {
                 publishError = e.message
             } finally {
                 publishing = false
+            }
+        }
+    }
+
+    /** Assigns a quiz to exactly [classIds]; the list updates in place once the server accepts it. */
+    fun setQuizClasses(q: Quiz, classIds: Set<String>, onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            message = try {
+                c.staff.setQuizClasses(q.id, classIds)
+                val home = if (q.classId in classIds) q.classId else classIds.first()
+                edit { d -> d.copy(quizzes = d.quizzes.map {
+                    if (it.id == q.id) it.copy(classId = home, assignments = classIds.map { com.forensim.app.core.model.QuizClassRef(it) }) else it
+                }) }
+                onDone()
+                "\"${q.title}\" is now in ${classIds.size} class${if (classIds.size == 1) "" else "es"}"
+            } catch (e: ApiException) {
+                e.message
             }
         }
     }

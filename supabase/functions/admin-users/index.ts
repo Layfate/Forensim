@@ -1,6 +1,8 @@
-// admin-users: administrators create and delete accounts (students, professors, admins).
-// Creating/deleting auth users needs the service role, so this runs server-side only. The caller
-// must be an active admin; every action is written to the audit log.
+// admin-users: administrators create staff accounts (professors and administrators).
+// Students sign up themselves in the app. Accounts are never deleted here: administrators archive
+// them instead (admin_set_role, status "archived"), which keeps their history. Creating auth users
+// needs the service role, so this runs server-side only. The caller must be an active admin; every
+// action is written to the audit log.
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.119.2";
 
@@ -10,7 +12,7 @@ const cors = {
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
-const ROLES = ["student", "professor", "admin"] as const;
+const ROLES = ["professor", "admin"] as const;
 type Role = (typeof ROLES)[number];
 const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
@@ -50,10 +52,10 @@ Deno.serve(async (req) => {
     const email = String(body.email ?? "").trim().toLowerCase();
     const password = String(body.password ?? "");
     const fullName = String(body.full_name ?? "").trim();
-    const role = String(body.role ?? "student") as Role;
+    const role = String(body.role ?? "professor") as Role;
     if (!EMAIL.test(email)) return json({ error: "Enter a valid e-mail address." }, 422);
     if (fullName.length < 2) return json({ error: "Enter the person's full name." }, 422);
-    if (!ROLES.includes(role)) return json({ error: "Choose student, professor or admin." }, 422);
+    if (!ROLES.includes(role)) return json({ error: "Administrators create professor or administrator accounts. Students sign up in the app." }, 422);
     if (!strongPassword(password)) {
       return json({ error: "Password needs 10+ characters with upper and lower case letters, a number and a symbol." }, 422);
     }
@@ -72,26 +74,12 @@ Deno.serve(async (req) => {
     // The on_auth_user_created trigger made the profile + student role; apply the chosen role.
     const { error: roleErr } = await admin.from("user_roles")
       .upsert({ user_id: id, role, status: "active", updated_at: new Date().toISOString() });
-    if (roleErr) return json({ error: "Account created, but the role could not be set. Change it in the list." }, 500);
+    if (roleErr) return json({ error: "Account created, but the staff role could not be set. Archive the account and report the problem." }, 500);
     await admin.rpc("service_audit", {
       p_actor: actor, p_action: "user.create", p_type: "user", p_id: id,
       p_details: { email, role },
     });
     return json({ user_id: id, email, role });
-  }
-
-  if (body.action === "delete") {
-    const id = String(body.user_id ?? "");
-    if (!/^[0-9a-f-]{36}$/i.test(id)) return json({ error: "user_id required" }, 400);
-    if (id === actor) return json({ error: "You cannot delete your own account here." }, 422);
-    const { data: target } = await admin.from("profiles").select("email").eq("id", id).maybeSingle();
-    const { error } = await admin.auth.admin.deleteUser(id);
-    if (error) return json({ error: "Could not delete the account." }, 500);
-    await admin.rpc("service_audit", {
-      p_actor: actor, p_action: "user.delete", p_type: "user", p_id: id,
-      p_details: { email: target?.email ?? null },
-    });
-    return json({ deleted: id });
   }
 
   return json({ error: "Unknown action" }, 400);

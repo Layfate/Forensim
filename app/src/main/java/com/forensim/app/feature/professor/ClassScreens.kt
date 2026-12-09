@@ -68,6 +68,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.forensim.app.core.designsystem.Banner
+import com.forensim.app.core.designsystem.colors
 import com.forensim.app.core.designsystem.DashboardStats
 import com.forensim.app.core.designsystem.ForensimCard
 import com.forensim.app.core.designsystem.IconTile
@@ -87,7 +88,8 @@ import com.forensim.app.feature.classes.LockBadge
 import com.forensim.app.feature.classes.SubjectClassCard
 import com.forensim.app.feature.classes.shareCode
 
-private const val MAX_SUBJECT_CLASSES = 7
+/** Server limit (professor_create_class). A subject can have several classes (sections). */
+private const val MAX_CLASSES = 40
 
 // ----------------------------------------------------------------------------- Classes tab
 
@@ -103,16 +105,18 @@ internal fun ProfessorClasses(vm: ProfessorViewModel, openClass: (String) -> Uni
     androidx.compose.runtime.LaunchedEffect(loaded) { if (loaded) vm.migrateLocalClassColors(migrateContext) }
     ScreenScaffold(title = "Classes") { inner ->
         LoadContent(vm.state, vm::load, Modifier.padding(inner)) { d, _ ->
-            val remaining = d.subjects.filter { it.classId == null }
+            val subjects = d.subjects
             WorkspaceList(Modifier.padding(inner)) {
                 item("intro") {
                     // Compact header card: title + count with a small Create pill, short hint below.
-                    val canCreate = remaining.isNotEmpty() && d.classes.size < MAX_SUBJECT_CLASSES
+                    val canCreate = subjects.isNotEmpty() && d.classes.size < MAX_CLASSES
                     ForensimCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = Spacing.md, vertical = 12.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text("Subject classes", style = MaterialTheme.typography.titleMedium)
-                                Text("${d.classes.size} of $MAX_SUBJECT_CLASSES subjects opened", style = MaterialTheme.typography.bodySmall,
+                                val subjectCount = d.classes.mapNotNull { it.moduleId }.distinct().size
+                                Text("${d.classes.size} class${if (d.classes.size == 1) "" else "es"} · $subjectCount subject${if (subjectCount == 1) "" else "s"}",
+                                    style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             com.forensim.app.core.designsystem.Button(
@@ -126,12 +130,12 @@ internal fun ProfessorClasses(vm: ProfessorViewModel, openClass: (String) -> Uni
                                     Icon(androidx.compose.material.icons.Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
                                 }
-                                Text(if (remaining.isEmpty() && d.subjects.isNotEmpty()) "All opened" else "Create",
+                                Text(if (d.classes.size >= MAX_CLASSES) "Limit reached" else "Create",
                                     style = MaterialTheme.typography.labelLarge)
                             }
                         }
                         Spacer(Modifier.height(6.dp))
-                        Text("One class per subject. Students join with the class code and only see the lessons you unlock.",
+                        Text("Open a class for every section you teach, e.g. Forensic Photography 4A and 3A. Each class has its own code, students and unlocked lessons.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -139,10 +143,19 @@ internal fun ProfessorClasses(vm: ProfessorViewModel, openClass: (String) -> Uni
                 if (d.classes.isEmpty()) {
                     item("none") { Banner("No subject classes yet. Create one to get a class code for your students.", Tone.NEUTRAL) }
                 } else {
-                    item("mine-header") { SectionHeader("My subject classes") }
-                    items(d.sortedClasses, key = { it.id }) { k ->
-                        ProfessorClassCard(k, d) { openClass(k.id) }
-                        Spacer(Modifier.height(Spacing.sm))
+                    // Grouped by subject: several sections of one subject sit under one header.
+                    d.sortedClasses.groupBy { it.moduleId }.forEach { (moduleId, group) ->
+                        val m = d.modules.firstOrNull { it.id == moduleId }
+                        item("subject-header-$moduleId") {
+                            SectionHeader(m?.let { "${it.position}. ${it.title}" } ?: "Other classes", trailing = if (group.size > 1) ({
+                                com.forensim.app.core.designsystem.AccentChip("${group.size} sections",
+                                    com.forensim.app.core.designsystem.Accent.of(m?.slug ?: moduleId.orEmpty()))
+                            }) else null)
+                        }
+                        items(group, key = { it.id }) { k ->
+                            ProfessorClassCard(k, d) { openClass(k.id) }
+                            Spacer(Modifier.height(Spacing.sm))
+                        }
                     }
                 }
                 val sims = d.simAttempts.filter { it.mode == "assessment" && it.status == "scored" }
@@ -152,7 +165,7 @@ internal fun ProfessorClasses(vm: ProfessorViewModel, openClass: (String) -> Uni
                 }
             }
             if (creating) {
-                CreateClassDialog(vm, remaining, onDismiss = { creating = false }) { k -> creating = false; created = k }
+                CreateClassDialog(vm, subjects, onDismiss = { creating = false }) { k -> creating = false; created = k }
             }
         }
     }
@@ -190,6 +203,8 @@ private fun CreateClassDialog(vm: ProfessorViewModel, subjects: List<Subject>, o
     var section by rememberSaveable { mutableStateOf("") }
     var term by rememberSaveable { mutableStateOf("") }
     val chosen = subjects.firstOrNull { it.moduleId == selected }
+    // A second class of the same subject needs a section so the two can be told apart.
+    val needsSection = chosen != null && chosen.classCount > 0 && section.isBlank()
     androidx.compose.ui.window.Dialog(
         onDismissRequest = { if (!vm.creatingClass) onDismiss() },
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
@@ -204,12 +219,15 @@ private fun CreateClassDialog(vm: ProfessorViewModel, subjects: List<Subject>, o
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = Spacing.md)) {
                     // Class details first
                     Text("Class details", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = Spacing.sm))
-                    Text("Optional. Shown to your students under the subject name.", style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(if (chosen != null && chosen.classCount > 0)
+                            "You already teach ${chosen.title}. Give this class its own section (e.g. 4A) to tell them apart."
+                        else "Shown to your students under the subject name. Add a section for each class you teach (e.g. 4A, 3A).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (needsSection) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(Spacing.sm))
                     Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                        OutlinedTextField(section, { section = it.take(40) }, label = { Text("Section") },
-                            placeholder = { Text("CRIM 3A") }, singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(section, { section = it.take(40) }, label = { Text(if ((chosen?.classCount ?: 0) > 0) "Section (required)" else "Section") },
+                            placeholder = { Text("CRIM 3A") }, singleLine = true, isError = needsSection, modifier = Modifier.weight(1f))
                         OutlinedTextField(term, { term = it.take(40) }, label = { Text("Term") },
                             placeholder = { Text("2026-27 Sem 1") }, singleLine = true, modifier = Modifier.weight(1f))
                     }
@@ -217,7 +235,7 @@ private fun CreateClassDialog(vm: ProfessorViewModel, subjects: List<Subject>, o
                     // Subject picker
                     Row(Modifier.padding(top = Spacing.lg, bottom = Spacing.sm), verticalAlignment = Alignment.CenterVertically) {
                         Text("Choose a subject", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                        Text("${subjects.size} available", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("${subjects.size} subjects", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
                         subjects.forEach { s -> SubjectOption(s, selected == s.moduleId) { selected = s.moduleId } }
@@ -239,10 +257,11 @@ private fun CreateClassDialog(vm: ProfessorViewModel, subjects: List<Subject>, o
                         text = when {
                             vm.creatingClass -> "Creating…"
                             chosen == null -> "Choose a subject"
-                            else -> "Create ${chosen.title}"
+                            needsSection -> "Add a section first"
+                            else -> "Create ${chosen.title}" + section.trim().takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty()
                         },
                         onClick = { chosen?.let { vm.createClass(it, section, term, onCreated) } },
-                        enabled = chosen != null && !vm.creatingClass,
+                        enabled = chosen != null && !needsSection && !vm.creatingClass,
                         loading = vm.creatingClass,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
                     )
@@ -263,13 +282,20 @@ private fun SubjectOption(s: Subject, selected: Boolean, onSelect: () -> Unit) {
         border = androidx.compose.foundation.BorderStroke(if (selected) 2.dp else 1.dp, if (selected) cs.primary else cs.outlineVariant),
     ) {
         Row(Modifier.padding(Spacing.md), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.md)) {
+            val accent = com.forensim.app.core.designsystem.Accent.of(s.slug).colors()
             IconTile(moduleIcon(s.slug), size = 48.dp,
-                container = if (selected) cs.primary else cs.primaryContainer,
-                content = if (selected) cs.onPrimary else cs.onPrimaryContainer)
+                container = if (selected) cs.primary else accent.container,
+                content = if (selected) cs.onPrimary else accent.content)
             Column(Modifier.weight(1f)) {
                 Text("SUBJECT ${s.position}", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
                 Text(s.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text("${s.lessonCount} lessons", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                if (s.classCount > 0) {
+                    Spacer(Modifier.height(4.dp))
+                    com.forensim.app.core.designsystem.AccentChip(
+                        "You have ${s.classCount} class${if (s.classCount == 1) "" else "es"}",
+                        com.forensim.app.core.designsystem.Accent.of(s.slug))
+                }
             }
             Icon(
                 if (selected) Icons.Filled.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
@@ -519,14 +545,20 @@ internal fun ProfessorClassDetail(
                     }
                 }
                 if (showQuizzes) items(kindQuizzes, key = { "quiz-" + it.id }) { q ->
-                    val submissions = d.quizAttempts.filter { it.quizId == q.id && it.status == "submitted" }
+                    // Only this class's students: a shared quiz has results from other sections too.
+                    val classStudents = d.activeRoster(k).map { it.studentId }.toSet()
+                    val submissions = d.quizAttempts.filter { it.quizId == q.id && it.status == "submitted" && it.studentId in classStudents }
+                    val sharedWith = q.classIds.count { d.classById(it) != null }
                     ForensimCard(modifier = Modifier.padding(bottom = Spacing.xs), onClick = { openQuiz(q.id) },
                         onLongClick = { deletingQuiz = q }, onLongClickLabel = "Delete quiz") {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconTile(Icons.Outlined.Quiz, size = 36.dp)
+                            com.forensim.app.core.designsystem.AccentIconTile(Icons.Outlined.Quiz,
+                                if (q.isGraded) com.forensim.app.core.designsystem.Accent.ROSE else com.forensim.app.core.designsystem.Accent.TEAL, size = 36.dp)
                             Spacer(Modifier.width(Spacing.sm))
                             Column(Modifier.weight(1f)) {
                                 Text(q.title, style = MaterialTheme.typography.bodyLarge)
+                                if (sharedWith > 1) com.forensim.app.core.designsystem.AccentChip("Shared with $sharedWith classes",
+                                    com.forensim.app.core.designsystem.Accent.VIOLET, Modifier.padding(vertical = 2.dp))
                                 Text("${submissions.map { it.studentId }.distinct().size} submitted · avg ${avgPct(submissions.map { it.score to it.maxScore })}",
                                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 q.scheduleLine()?.let {
@@ -662,6 +694,26 @@ internal fun ProfessorClassDetail(
             }
             deletingQuiz?.let { q ->
                 val builtIn = q.classId == null
+                val others = q.classIds.filter { it != k.id && d.classById(it) != null }
+                if (!builtIn && others.isNotEmpty()) {
+                    // Shared quiz: usually the professor only wants it out of this one section.
+                    AlertDialog(
+                        onDismissRequest = { deletingQuiz = null },
+                        title = { Text("Remove \"${q.title}\" from ${k.name}?") },
+                        text = { Text("This quiz is shared with ${others.size} other class${if (others.size == 1) "" else "es"}. Remove it from this class only, or delete it everywhere (with all student results).") },
+                        confirmButton = {
+                            TextButton(onClick = { deletingQuiz = null; vm.setQuizClasses(q, others.toCollection(LinkedHashSet())) }) { Text("Remove from this class") }
+                        },
+                        dismissButton = {
+                            Row {
+                                TextButton(onClick = { deletingQuiz = null; vm.deleteQuiz(q) },
+                                    colors = androidx.compose.material3.ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Delete everywhere") }
+                                TextButton(onClick = { deletingQuiz = null }) { Text("Cancel") }
+                            }
+                        },
+                    )
+                    return@let
+                }
                 AlertDialog(
                     onDismissRequest = { deletingQuiz = null },
                     title = { Text(if (builtIn) "Remove \"${q.title}\"?" else "Delete \"${q.title}\"?") },
@@ -684,7 +736,7 @@ internal fun ProfessorClassDetail(
                 AlertDialog(
                     onDismissRequest = { confirmDelete = false },
                     title = { Text("Delete ${k.name}?") },
-                    text = { Text("Students are removed from the class and its quizzes and results are deleted. The subject's lessons stay in ForenSim.") },
+                    text = { Text("Students are removed from the class, and quizzes that only this class has are deleted with their results. Quizzes shared with your other classes stay there. The subject's lessons stay in ForenSim.") },
                     confirmButton = {
                         TextButton(onClick = { confirmDelete = false; vm.deleteClass(k, onDone = onBack) },
                             colors = androidx.compose.material3.ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Delete") }

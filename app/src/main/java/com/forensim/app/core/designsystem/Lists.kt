@@ -115,9 +115,12 @@ fun RowValue(text: String, color: Color = MaterialTheme.colorScheme.onSurfaceVar
 
 /** Compact metric card: icon, big value, short label. Use three in a [StatCardRow]. */
 @Composable
-fun StatCard(icon: ImageVector, value: String, label: String, modifier: Modifier = Modifier) {
-    ForensimCard(modifier, contentPadding = androidx.compose.foundation.layout.PaddingValues(14.dp)) {
-        IconTile(icon, size = 32.dp)
+fun StatCard(icon: ImageVector, value: String, label: String, modifier: Modifier = Modifier, accent: Accent? = null) {
+    val c = accent?.colors()
+    ForensimCard(modifier, contentPadding = androidx.compose.foundation.layout.PaddingValues(14.dp),
+        containerColor = c?.card ?: MaterialTheme.colorScheme.surfaceContainer,
+        borderColor = c?.border ?: MaterialTheme.colorScheme.outlineVariant) {
+        if (accent != null) AccentIconTile(icon, accent, size = 32.dp) else IconTile(icon, size = 32.dp)
         androidx.compose.foundation.layout.Spacer(Modifier.size(10.dp))
         Text(value, style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = TabularNumbers),
             maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -132,8 +135,8 @@ fun StatCard(icon: ImageVector, value: String, label: String, modifier: Modifier
 fun StatCardRow(vararg stats: Triple<ImageVector, String, String>) {
     Row(Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Min),
         horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-        stats.forEach { (icon, value, label) ->
-            StatCard(icon, value, label, Modifier.weight(1f).fillMaxHeight())
+        stats.forEachIndexed { i, (icon, value, label) ->
+            StatCard(icon, value, label, Modifier.weight(1f).fillMaxHeight(), accent = Accent.at(i))
         }
     }
 }

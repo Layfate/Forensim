@@ -4,6 +4,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.draw.clip
@@ -137,15 +138,22 @@ internal fun ProfessorQuizDetail(vm: ProfessorViewModel, quizId: String, onBack:
                 Banner("This quiz was deleted.", Tone.ATTENTION, modifier = Modifier.padding(inner).padding(Spacing.md))
                 return@LoadContent
             }
-            val k = q.classId?.let { d.classById(it) }
-            val roster = k?.let { d.activeRoster(it) }.orEmpty()
-            val submitted = d.quizAttempts.filter { it.quizId == q.id && it.status == "submitted" }
+            // Every class the quiz is assigned to; results can be narrowed to one of them.
+            val assigned = q.classIds.mapNotNull { d.classById(it) }.sortedBy { it.name.lowercase() }
+            var classFilter by androidx.compose.runtime.saveable.rememberSaveable(q.id) { androidx.compose.runtime.mutableStateOf<String?>(null) }
+            var editingClasses by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+            val shown = assigned.filter { classFilter == null || it.id == classFilter }
+            val roster = shown.flatMap { d.activeRoster(it) }.distinctBy { it.studentId }
+            val inScope = roster.map { it.studentId }.toSet()
+            val submitted = d.quizAttempts.filter { it.quizId == q.id && it.status == "submitted" &&
+                (classFilter == null || it.studentId in inScope) }
             // Latest submission per student, newest first.
             val byStudent = submitted.groupBy { it.studentId }
             val latest = byStudent.mapValues { (_, list) -> list.maxBy { it.attemptNumber } }
                 .values.sortedByDescending { it.submittedAt ?: "" }
             val waiting = roster.filter { it.studentId !in byStudent }
 
+            if (editingClasses) EditQuizClassesDialog(vm, d, q, onDismiss = { editingClasses = false })
             WorkspaceList(Modifier.padding(inner)) {
                 item("header") {
                     ForensimCard {
@@ -164,6 +172,24 @@ internal fun ProfessorQuizDetail(vm: ProfessorViewModel, quizId: String, onBack:
                 }
                 vm.message?.let { msg -> item("feedback") { Spacer(Modifier.height(Spacing.sm)); Banner(msg, Tone.PRIMARY) } }
                 item("schedule") { ScheduleCard(vm, q) }
+                if (q.classId != null) item("classes") {
+                    SectionHeader("Classes", trailing = {
+                        com.forensim.app.core.designsystem.TextButton(onClick = { editingClasses = true }) { Text("Edit") }
+                    })
+                    Text(if (assigned.size > 1) "This quiz is shared by ${assigned.size} classes. Tap a class to see only its results."
+                        else "Give this quiz to more of your classes without writing it again.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(Spacing.xs))
+                    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(Spacing.xs)) {
+                        if (assigned.size > 1) androidx.compose.material3.FilterChip(selected = classFilter == null, onClick = { classFilter = null },
+                            label = { Text("All classes") })
+                        assigned.forEach { k ->
+                            androidx.compose.material3.FilterChip(selected = classFilter == k.id || assigned.size == 1,
+                                onClick = { if (assigned.size > 1) classFilter = if (classFilter == k.id) null else k.id },
+                                label = { Text(d.classLabel(k)) })
+                        }
+                    }
+                }
                 item("stats") {
                     Spacer(Modifier.height(Spacing.sm))
                     DashboardStats(
@@ -314,3 +340,36 @@ private fun ScheduleCard(vm: ProfessorViewModel, q: com.forensim.app.core.model.
 internal fun submittedLabel(iso: String): String? = runCatching {
     OffsetDateTime.parse(iso).atZoneSameInstant(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("MMM d, h:mm a"))
 }.getOrNull()
+
+
+/** Picks which of the professor's classes take [q]. At least one stays ticked. */
+@Composable
+private fun EditQuizClassesDialog(vm: ProfessorViewModel, d: TeachingData, q: com.forensim.app.core.model.Quiz, onDismiss: () -> Unit) {
+    val chosen = androidx.compose.runtime.remember(q.id) {
+        androidx.compose.runtime.mutableStateListOf<String>().apply {
+            q.classId?.let { add(it) }
+            q.classIds.filter { it != q.classId && d.classById(it) != null }.forEach { add(it) }
+        }
+    }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Classes for this quiz") },
+        text = {
+            androidx.compose.foundation.layout.Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) {
+                ClassMultiPicker(d, chosen)
+                if (chosen.isEmpty()) {
+                    Spacer(Modifier.height(Spacing.xs))
+                    Banner("Keep at least one class.", Tone.ATTENTION)
+                }
+                Spacer(Modifier.height(Spacing.xs))
+                Text("Students of newly added classes are notified right away. Removing a class hides the quiz from its students; their submitted results are kept.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
+        confirmButton = {
+            com.forensim.app.core.designsystem.TextButton(enabled = chosen.isNotEmpty(),
+                onClick = { vm.setQuizClasses(q, chosen.toCollection(LinkedHashSet()), onDone = onDismiss) }) { Text("Save") }
+        },
+        dismissButton = { com.forensim.app.core.designsystem.TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}

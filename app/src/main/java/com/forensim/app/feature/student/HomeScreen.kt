@@ -27,6 +27,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.outlined.Notifications
+import com.forensim.app.core.designsystem.colors
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Campaign
 import androidx.compose.material.icons.outlined.Lightbulb
@@ -95,6 +99,7 @@ import com.forensim.app.core.network.ApiException
 import com.forensim.app.ui.appViewModel
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 data class StudentDashboard(
@@ -204,8 +209,48 @@ class StudentDashboardViewModel(private val c: AppContainer) : ViewModel() {
     var state by mutableStateOf<Load<StudentDashboard>>(Load.Loading); private set
     var joinBusy by mutableStateOf(false); private set
     var joinError by mutableStateOf<String?>(null); private set
+    /** Latest notifications (new quizzes in the student's classes), newest first. */
+    var notifications by mutableStateOf<List<com.forensim.app.core.model.AppNotification>>(emptyList()); private set
+    val unread: List<com.forensim.app.core.model.AppNotification> get() = notifications.filter { it.unread }
 
-    init { load() }
+    init {
+        load()
+        refreshNotifications()
+        // Live: a professor publishing a quiz adds a notification row; the realtime socket tells us
+        // at once, and the dashboard reloads so the quiz is listed too. A slow poll covers a
+        // dropped socket.
+        viewModelScope.launch {
+            launch {
+                while (isActive) {
+                    runCatching {
+                        c.learning.notificationChanges().collect {
+                            val before = notifications.firstOrNull()?.id
+                            refreshNotificationsNow()
+                            if (notifications.firstOrNull()?.id != before) load()
+                        }
+                    }
+                    kotlinx.coroutines.delay(5_000)
+                }
+            }
+            while (isActive) {
+                kotlinx.coroutines.delay(60_000)
+                refreshNotificationsNow()
+            }
+        }
+    }
+
+    fun refreshNotifications() { viewModelScope.launch { refreshNotificationsNow() } }
+
+    private suspend fun refreshNotificationsNow() {
+        runCatching { c.learning.notifications() }.onSuccess { notifications = it }
+    }
+
+    /** Marks notifications read at once on screen; the server catches up behind. */
+    fun markRead(ids: Collection<Long>? = null) {
+        val now = java.time.OffsetDateTime.now().toString()
+        notifications = notifications.map { if (it.unread && (ids == null || it.id in ids)) it.copy(readAt = now) else it }
+        viewModelScope.launch { runCatching { c.learning.markNotificationsRead(ids) } }
+    }
 
     fun load() {
         viewModelScope.launch {
@@ -294,6 +339,10 @@ fun HomeScreen(
     openClasses: () -> Unit = {},
 ) {
     val vm = appViewModel { StudentDashboardViewModel(it) }
+    var showNotifications by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    if (showNotifications) NotificationsSheet(vm, onDismiss = { showNotifications = false }, openQuiz = { id ->
+        showNotifications = false; openQuiz(id)
+    })
     ScreenScaffold(title = "ForenSim", header = {
         val photo by com.forensim.app.ui.LocalAppContainer.current.profile.avatar.collectAsStateWithLifecycle()
         com.forensim.app.core.designsystem.HomeHeader(
@@ -302,6 +351,7 @@ fun HomeScreen(
             profileName = user.fullName.ifBlank { user.email },
             onProfile = openProfile,
             photo = photo,
+            actions = { NotificationBell(vm.unread.size) { showNotifications = true } },
         )
     }, floatingActionButton = {
         // AI assistant as a compact floating button, bottom-right just above the navigation bar.
@@ -333,6 +383,11 @@ fun HomeScreen(
                     // Admin announcement (system_settings.system_notice); hidden when blank.
                     d.notice?.let { Banner(it, Tone.NEUTRAL, Icons.Outlined.Campaign) }
                 }
+                if (vm.unread.isNotEmpty()) item("new-quizzes") {
+                    NewQuizzesCard(vm.unread, onOpen = { n -> vm.markRead(listOf(n.id)); n.quizId?.let(openQuiz) },
+                        onDismissAll = { vm.markRead() })
+                    Spacer(Modifier.height(Spacing.sm))
+                }
                 if (d.subjects.isEmpty() && !fromCache) item("join") { JoinClassCard(vm) }
                 d.nextLesson?.let { lesson ->
                     item("continue") {
@@ -351,14 +406,15 @@ fun HomeScreen(
                 item("quick") {
                     SectionHeader(stringResource(R.string.home_quick_actions))
                     Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                        val cs = MaterialTheme.colorScheme
-                        val fx = com.forensim.app.core.designsystem.ForensimTheme.colors
+                        val lab = com.forensim.app.core.designsystem.Accent.INDIGO.colors()
+                        val ar = com.forensim.app.core.designsystem.Accent.TEAL.colors()
+                        val tutor = com.forensim.app.core.designsystem.Accent.VIOLET.colors()
                         QuickAction(Icons.Outlined._3dRotation, stringResource(R.string.home_lab), stringResource(R.string.home_lab_sub), openSimulate, Modifier.weight(1f),
-                            cs.primaryContainer, cs.onPrimaryContainer)
+                            lab.container, lab.content)
                         QuickAction(Icons.Outlined.ViewInAr, stringResource(R.string.home_ar), stringResource(R.string.home_ar_sub), openAr, Modifier.weight(1f),
-                            cs.tertiaryContainer, cs.onTertiaryContainer)
+                            ar.container, ar.content)
                         QuickAction(Icons.Outlined.AutoAwesome, stringResource(R.string.home_tutor), stringResource(R.string.home_tutor_sub), openTutor, Modifier.weight(1f),
-                            fx.successContainer, fx.onSuccessContainer)
+                            tutor.container, tutor.content)
                     }
                 }
                 val waiting = d.subjects.filter { it.pending }
@@ -385,8 +441,9 @@ fun HomeScreen(
                         val notYet = q.window() == QuizWindow.NOT_YET_OPEN
                         ForensimCard(onClick = { openQuiz(q.id) }) {
                             Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm), verticalAlignment = Alignment.CenterVertically) {
-                                IconTile(Icons.Outlined.AssignmentTurnedIn, size = 40.dp,
-                                    container = MaterialTheme.colorScheme.tertiaryContainer, content = MaterialTheme.colorScheme.onTertiaryContainer)
+                                com.forensim.app.core.designsystem.AccentIconTile(Icons.Outlined.AssignmentTurnedIn,
+                                    if (open) com.forensim.app.core.designsystem.Accent.AMBER else if (notYet) com.forensim.app.core.designsystem.Accent.SKY
+                                    else com.forensim.app.core.designsystem.Accent.ROSE, size = 40.dp)
                                 Column(Modifier.weight(1f)) {
                                     Text(q.title, style = MaterialTheme.typography.titleMedium)
                                     val minutes = q.timeLimitSeconds?.let { stringResource(R.string.min_short, it / 60) + " · " }.orEmpty()
@@ -412,8 +469,8 @@ fun HomeScreen(
                         val module = d.modules.firstOrNull { it.id == q.moduleId }
                         ForensimCard(onClick = { openQuiz(q.id) }, modifier = Modifier.padding(bottom = Spacing.xs)) {
                             Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm), verticalAlignment = Alignment.CenterVertically) {
-                                IconTile(module?.let { moduleIcon(it.slug) } ?: Icons.Outlined.Fingerprint, size = 40.dp,
-                                    container = MaterialTheme.colorScheme.secondaryContainer, content = MaterialTheme.colorScheme.onSecondaryContainer)
+                                com.forensim.app.core.designsystem.AccentIconTile(module?.let { moduleIcon(it.slug) } ?: Icons.Outlined.Fingerprint,
+                                    com.forensim.app.core.designsystem.Accent.of(module?.slug ?: q.moduleId), size = 40.dp)
                                 Column(Modifier.weight(1f)) {
                                     Text(q.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(listOfNotNull(module?.title, stringResource(R.string.practice_sub)).joinToString(" · "),
@@ -715,3 +772,116 @@ private fun StripValue(value: String, label: String, modifier: Modifier = Modifi
             overflow = TextOverflow.Ellipsis)
     }
 }
+
+
+// ----------------------------------------------------------------------------- notifications
+
+/** Bell in the home header, with the number of unread notifications. */
+@Composable
+private fun NotificationBell(unread: Int, onClick: () -> Unit) {
+    com.forensim.app.core.designsystem.IconButton(onClick = onClick,
+        modifier = Modifier.semantics { contentDescription = if (unread > 0) "Notifications, $unread new" else "Notifications" }) {
+        androidx.compose.material3.BadgedBox(badge = {
+            if (unread > 0) androidx.compose.material3.Badge(containerColor = com.forensim.app.core.designsystem.Accent.ROSE.colors().content,
+                contentColor = MaterialTheme.colorScheme.surface) { Text(if (unread > 9) "9+" else "$unread") }
+        }) {
+            Icon(if (unread > 0) androidx.compose.material.icons.Icons.Filled.Notifications else androidx.compose.material.icons.Icons.Outlined.Notifications,
+                contentDescription = null, tint = MaterialTheme.colorScheme.onSurface)
+        }
+    }
+}
+
+/** Shown at the top of Home while there are unread "new quiz" notifications. */
+@Composable
+private fun NewQuizzesCard(
+    unread: List<com.forensim.app.core.model.AppNotification>,
+    onOpen: (com.forensim.app.core.model.AppNotification) -> Unit,
+    onDismissAll: () -> Unit,
+) {
+    val accent = com.forensim.app.core.designsystem.Accent.AMBER
+    val c = accent.colors()
+    com.forensim.app.core.designsystem.AccentCard(accent, contentPadding = androidx.compose.foundation.layout.PaddingValues(Spacing.md)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            com.forensim.app.core.designsystem.AccentIconTile(androidx.compose.material.icons.Icons.Outlined.NotificationsActive, accent, size = 36.dp)
+            Spacer(Modifier.width(Spacing.sm))
+            Column(Modifier.weight(1f)) {
+                Text(if (unread.size == 1) "New quiz from your professor" else "${unread.size} new quizzes",
+                    style = MaterialTheme.typography.titleMedium)
+                Text("Tap one to open it.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            com.forensim.app.core.designsystem.TextButton(onClick = onDismissAll) { Text("Dismiss") }
+        }
+        unread.take(3).forEach { n ->
+            Spacer(Modifier.height(Spacing.xs))
+            androidx.compose.material3.Surface(onClick = { onOpen(n) }, shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surfaceContainer, border = androidx.compose.foundation.BorderStroke(1.dp, c.border),
+                modifier = Modifier.fillMaxWidth()) {
+                Row(Modifier.padding(horizontal = Spacing.sm, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    androidx.compose.foundation.layout.Box(Modifier.size(8.dp).clip(androidx.compose.foundation.shape.CircleShape).background(c.content))
+                    Spacer(Modifier.width(Spacing.sm))
+                    Column(Modifier.weight(1f)) {
+                        Text(n.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(n.body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = null, tint = c.content, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+        if (unread.size > 3) {
+            Spacer(Modifier.height(Spacing.xs))
+            Text("+${unread.size - 3} more in notifications", style = MaterialTheme.typography.labelMedium, color = c.content)
+        }
+    }
+}
+
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun NotificationsSheet(vm: StudentDashboardViewModel, onDismiss: () -> Unit, openQuiz: (String) -> Unit) {
+    androidx.compose.runtime.LaunchedEffect(Unit) { vm.refreshNotifications() }
+    androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = Spacing.md).padding(bottom = Spacing.lg)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Notifications", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                if (vm.unread.isNotEmpty()) com.forensim.app.core.designsystem.TextButton(onClick = { vm.markRead() }) { Text("Mark all read") }
+            }
+            Spacer(Modifier.height(Spacing.sm))
+            if (vm.notifications.isEmpty()) {
+                Text("Nothing yet. You'll be told here the moment your professor posts a quiz.",
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = Spacing.lg))
+            }
+            androidx.compose.foundation.lazy.LazyColumn(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                items(vm.notifications, key = { it.id }) { n ->
+                    val accent = if (n.unread) com.forensim.app.core.designsystem.Accent.AMBER else com.forensim.app.core.designsystem.Accent.SKY
+                    ForensimCard(onClick = { vm.markRead(listOf(n.id)); n.quizId?.let(openQuiz) },
+                        containerColor = if (n.unread) accent.colors().card else MaterialTheme.colorScheme.surfaceContainer,
+                        borderColor = if (n.unread) accent.colors().border else MaterialTheme.colorScheme.outlineVariant) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                            com.forensim.app.core.designsystem.AccentIconTile(Icons.Outlined.Quiz, accent, size = 36.dp)
+                            Column(Modifier.weight(1f)) {
+                                Text(n.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(n.body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(timeAgo(n.createdAt), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            if (n.unread) androidx.compose.foundation.layout.Box(Modifier.size(8.dp)
+                                .clip(androidx.compose.foundation.shape.CircleShape).background(accent.colors().content))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun timeAgo(iso: String): String = runCatching {
+    val then = java.time.OffsetDateTime.parse(iso).toInstant()
+    val mins = java.time.Duration.between(then, java.time.Instant.now()).toMinutes()
+    when {
+        mins < 1 -> "Just now"
+        mins < 60 -> "$mins min ago"
+        mins < 24 * 60 -> "${mins / 60} h ago"
+        mins < 7 * 24 * 60 -> "${mins / (24 * 60)} d ago"
+        else -> then.atZone(java.time.ZoneId.systemDefault()).format(java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy"))
+    }
+}.getOrDefault("")

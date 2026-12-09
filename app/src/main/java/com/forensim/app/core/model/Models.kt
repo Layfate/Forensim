@@ -63,8 +63,10 @@ data class Subject(
     val title: String,
     val summary: String = "",
     @SerialName("lesson_count") val lessonCount: Int = 0,
-    /** The caller's class for this subject, if they already opened one. */
+    /** The caller's newest class for this subject, if they opened one. */
     @SerialName("class_id") val classId: String? = null,
+    /** How many classes (sections) the caller has for this subject. */
+    @SerialName("class_count") val classCount: Int = if (classId != null) 1 else 0,
 )
 
 /** A subject class the student joined (public.my_subject_classes). */
@@ -181,10 +183,44 @@ data class Quiz(
     @SerialName("available_until") val availableUntil: String? = null,
     @SerialName("review_policy") val reviewPolicy: String = "after_submit",
     val published: Boolean = false,
-    /** Set when a professor created the quiz inside a class; null for shared subject quizzes. */
+    /** Set when a professor created the quiz inside a class (its home class); null for built-in subject quizzes. */
     @SerialName("class_id") val classId: String? = null,
+    /**
+     * Every class a professor-made quiz is assigned to (public.quiz_classes, embedded by the quiz
+     * queries). Students only receive the rows of their own classes.
+     */
+    @SerialName("quiz_classes") val assignments: List<QuizClassRef> = emptyList(),
 ) {
     val isGraded: Boolean get() = kind == "graded"
+    /** Class ids this professor-made quiz is in (the home class at least). */
+    val classIds: Set<String> get() = assignments.map { it.classId }.toSet() + listOfNotNull(classId)
+    fun isInClass(id: String) = classId == id || assignments.any { it.classId == id }
+
+    /**
+     * For a student: whether this quiz is listed under subject [moduleId], given the student's
+     * classes of that subject. Without class rows (old saved copy) it falls back to the subject.
+     */
+    fun belongsTo(moduleId: String, subjectClassIds: Set<String>): Boolean =
+        if (classId != null && assignments.isNotEmpty()) assignments.any { it.classId in subjectClassIds }
+        else this.moduleId == moduleId
+}
+
+@Serializable
+data class QuizClassRef(@SerialName("class_id") val classId: String)
+
+/** A notification for the signed-in user (public.notifications), e.g. a new quiz in one of their classes. */
+@Serializable
+data class AppNotification(
+    val id: Long,
+    val kind: String,
+    val title: String,
+    val body: String = "",
+    @SerialName("quiz_id") val quizId: String? = null,
+    @SerialName("class_id") val classId: String? = null,
+    @SerialName("created_at") val createdAt: String,
+    @SerialName("read_at") val readAt: String? = null,
+) {
+    val unread: Boolean get() = readAt == null
 }
 
 @Serializable
