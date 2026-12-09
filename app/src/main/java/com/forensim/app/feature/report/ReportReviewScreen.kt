@@ -50,6 +50,7 @@ class ReportReviewViewModel(private val c: AppContainer) : ViewModel() {
 
     fun load() {
         viewModelScope.launch {
+            if (state is Load.Error) state = Load.Loading
             state = try { Load.Ready(c.reports.open()) } catch (e: ApiException) { Load.Error(e.message) }
         }
     }

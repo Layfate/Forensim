@@ -65,7 +65,19 @@ class SupabaseClient(
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(90, TimeUnit.SECONDS) // AI tutor calls can take a while
+        // Pings keep the shared HTTP/2 connection honest: one that died while the phone was offline
+        // fails within seconds instead of leaving requests waiting for the 90 s read timeout.
+        .pingInterval(10, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
+
+    /**
+     * Drops pooled connections. Called when the phone gets a network again (and after a network
+     * error), so "Try again" opens a fresh connection instead of reusing one that died offline.
+     */
+    fun resetConnections() {
+        runCatching { http.connectionPool.evictAll() }
+    }
     private val jsonType = "application/json".toMediaType()
     private val refreshLock = Mutex()
 
@@ -416,6 +428,7 @@ class SupabaseClient(
             try {
                 http.newCall(builder.build()).await().use { it.code to (it.body?.bytes() ?: ByteArray(0)) }
             } catch (e: IOException) {
+                resetConnections()
                 throw ApiException(0, "You appear to be offline. Check your connection and try again.")
             }
         }

@@ -201,7 +201,15 @@ class ProfessorViewModel(private val c: AppContainer) : ViewModel() {
     val unreadNotifications: Int get() = notifications.count { it.unread }
 
     private suspend fun refreshNotificationsNow() {
-        runCatching { c.learning.notifications(50) }.onSuccess { notifications = it }
+        runCatching { c.learning.notifications(50) }.onSuccess { list ->
+            val requests = { l: List<com.forensim.app.core.model.AppNotification> ->
+                l.filter { it.kind == "join_request" }.map { it.id to it.createdAt }.toSet() }
+            val changed = requests(list) != requests(notifications)
+            val first = notifications.isEmpty() && list.isNotEmpty()
+            notifications = list
+            // A new join request: reload classes so it shows on Home and in the class's Students tab.
+            if (changed && !first && state is Load.Ready) load()
+        }
     }
     fun refreshNotifications() { viewModelScope.launch { refreshNotificationsNow() } }
 
@@ -240,7 +248,9 @@ class ProfessorViewModel(private val c: AppContainer) : ViewModel() {
 
     fun load() {
         viewModelScope.launch {
-            state = try {
+            // From an error page ("Try again"), show the loading state so the tap visibly does something.
+            if (state is Load.Error) state = Load.Loading
+            state = try { kotlinx.coroutines.coroutineScope {
                 val classes = c.staff.classes()
                 val roster = classes.associate { it.id to c.staff.enrollments(it.id) }
                 val ids = roster.values.flatten().map { it.studentId }.toSet()
@@ -260,7 +270,7 @@ class ProfessorViewModel(private val c: AppContainer) : ViewModel() {
                 launch { notice = c.learning.systemNotice() }
                 Load.Ready(TeachingData(courses.await(), classes, roster, profiles.await(), modules.await().sortedBy { it.position },
                     lessons.await(), quizzes.await(), qa.await().filter { it.studentId in ids },
-                    sa.await().filter { it.studentId in ids }, pr.await(), subjects.await(), lu.await(), qu.await(), hq.await()))
+                    sa.await().filter { it.studentId in ids }, pr.await(), subjects.await(), lu.await(), qu.await(), hq.await())) }
             } catch (e: ApiException) {
                 Load.Error(e.message)
             }
@@ -339,7 +349,10 @@ class ProfessorViewModel(private val c: AppContainer) : ViewModel() {
             message = try {
                 c.staff.removeStudent(k.id, studentId)
                 load()
-                "$name was removed from the class"
+                toastQuizId = null
+                toast = com.forensim.app.core.designsystem.ToastData("Student removed",
+                    "$name was removed from ${k.name}. They've been notified, and their past results are kept.")
+                null
             } catch (e: ApiException) {
                 if (e.code == "PGRST202" || e.status == 404) "Removing students needs a server update first." else e.message
             }
@@ -654,7 +667,7 @@ class ProfessorViewModel(private val c: AppContainer) : ViewModel() {
 @Serializable data object ProfHomeRoute
 @Serializable data object ProfClassesRoute
 @Serializable data object ProfProfileRoute
-@Serializable data class ProfClassRoute(val classId: String)
+@Serializable data class ProfClassRoute(val classId: String, val showStudents: Boolean = false)
 @Serializable data class ProfQuizRoute(val quizId: String)
 @Serializable data class ProfStudentRoute(val classId: String, val studentId: String)
 @Serializable data class UploadPdfRoute(val classId: String? = null)
@@ -722,12 +735,14 @@ fun ProfessorApp(user: UserAccount) {
                     openProfile = { nav.navigateTopLevel(ProfProfileRoute) },
                     openCaseBuilder = { nav.navigate(CaseBuilderRoute) },
                     openQuiz = { nav.navigate(ProfQuizRoute(it)) },
+                    openClassRequests = { nav.navigate(ProfClassRoute(it, showStudents = true)) },
                 )
             }
             composable<ProfClassesRoute> { ProfessorClasses(vm, openClass = { nav.navigate(ProfClassRoute(it)) }) }
             composable<ProfClassRoute> { back ->
+                val route = back.toRoute<ProfClassRoute>()
                 ProfessorClassDetail(
-                    vm, back.toRoute<ProfClassRoute>().classId,
+                    vm, route.classId, startOnStudents = route.showStudents,
                     onBack = { nav.popBackStack() },
                     openLesson = { nav.navigate(LessonRoute(it)) },
                     openQuizBuilder = { id -> vm.publishError = null; nav.navigate(CreateQuizRoute(id)) },
@@ -836,10 +851,12 @@ private fun ProfessorHome(
     openProfile: () -> Unit,
     openCaseBuilder: () -> Unit,
     openQuiz: (String) -> Unit,
+    openClassRequests: (String) -> Unit,
 ) {
     var showNotifications by rememberSaveable { mutableStateOf(false) }
     if (showNotifications) ProfessorNotificationsSheet(vm, onDismiss = { showNotifications = false },
-        openQuiz = { showNotifications = false; openQuiz(it) })
+        openQuiz = { showNotifications = false; openQuiz(it) },
+        openClassRequests = { showNotifications = false; openClassRequests(it) })
     ScreenScaffold(title = "ForenSim", header = {
         val photo by com.forensim.app.ui.LocalAppContainer.current.profile.avatar.collectAsStateWithLifecycle()
         com.forensim.app.core.designsystem.HomeHeader(
@@ -857,6 +874,12 @@ private fun ProfessorHome(
             WorkspaceList(Modifier.padding(inner)) {
                 vm.notice?.let { n -> item("notice") { Banner(n, Tone.NEUTRAL, com.forensim.app.core.designsystem.PhIcons.Megaphone) } }
                 vm.message?.let { m -> item("feedback") { Banner(m, Tone.PRIMARY) } }
+                // Join requests waiting in any class: one row per class, tap to review.
+                val waiting = d.classes.map { it to d.pendingOf(it) }.filter { it.second.isNotEmpty() }
+                if (waiting.isNotEmpty()) item("join-requests") {
+                    JoinRequestsCard(waiting.map { (k, p) -> Triple(k.id, k.name, p.map { d.name(it.studentId) }) }, openClassRequests)
+                    Spacer(Modifier.height(Spacing.sm))
+                }
                 item("assistant") { AssistantCard(onClick = openTutor, subtitle = stringResource(R.string.assistant_prof_sub)) }
                 item("publish") {
                     SectionHeader(stringResource(R.string.publish))
@@ -993,26 +1016,31 @@ internal fun exportClassReport(context: android.content.Context, data: TeachingD
 /** Bottom sheet of student submissions (name, quiz, score), newest first. */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
-private fun ProfessorNotificationsSheet(vm: ProfessorViewModel, onDismiss: () -> Unit, openQuiz: (String) -> Unit) {
+private fun ProfessorNotificationsSheet(vm: ProfessorViewModel, onDismiss: () -> Unit, openQuiz: (String) -> Unit, openClassRequests: (String) -> Unit) {
     androidx.compose.runtime.LaunchedEffect(Unit) { vm.refreshNotifications() }
     androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().padding(horizontal = Spacing.md).padding(bottom = Spacing.lg)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Notifications", style = MaterialTheme.typography.titleLarge)
-                    Text("Quiz submissions from your students", style = MaterialTheme.typography.bodySmall,
+                    Text("Join requests and quiz submissions", style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (vm.unreadNotifications > 0) TextButton(onClick = { vm.markNotificationsRead() }) { Text("Mark all read") }
             }
             Spacer(Modifier.height(Spacing.sm))
             if (vm.notifications.isEmpty()) {
-                Text("No submissions yet. When a student submits a quiz, it shows up here with their score.",
+                Text("Nothing yet. Join requests and quiz submissions from your students show up here.",
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(vertical = Spacing.lg))
             }
             androidx.compose.foundation.lazy.LazyColumn(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-                items(vm.notifications, key = { it.id }) { n -> SubmissionRow(n) { vm.markNotificationsRead(listOf(n.id)); n.quizId?.let(openQuiz) } }
+                items(vm.notifications, key = { it.id }) { n ->
+                    SubmissionRow(n) {
+                        vm.markNotificationsRead(listOf(n.id))
+                        if (n.kind == "join_request") n.classId?.let(openClassRequests) else n.quizId?.let(openQuiz)
+                    }
+                }
             }
         }
     }
@@ -1033,13 +1061,42 @@ private fun SubmissionRow(n: com.forensim.app.core.model.AppNotification, onClic
                     style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(com.forensim.app.feature.student.timeAgo(n.createdAt), style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
             }
-            if (n.score != null && n.maxScore != null && n.maxScore > 0) {
+            if (n.kind == "join_request") {
+                androidx.compose.material3.Surface(shape = androidx.compose.foundation.shape.CircleShape, color = cs.primary, contentColor = cs.onPrimary) {
+                    Text("Review", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp))
+                }
+            } else if (n.score != null && n.maxScore != null && n.maxScore > 0) {
                 val passed = n.score / n.maxScore >= PASS_MARK
                 val c = (if (passed) com.forensim.app.core.designsystem.Accent.EMERALD else com.forensim.app.core.designsystem.Accent.ROSE).colors()
                 androidx.compose.material3.Surface(shape = androidx.compose.foundation.shape.CircleShape, color = c.container, contentColor = c.content) {
                     Text(n.score.outOf(n.maxScore), style = MaterialTheme.typography.titleSmall,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp))
                 }
+            }
+        }
+    }
+}
+
+/** Home: classes with students waiting for approval; tap a class to approve or decline. */
+@Composable
+private fun JoinRequestsCard(classes: List<Triple<String, String, List<String>>>, onOpen: (String) -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val total = classes.sumOf { it.third.size }
+    ForensimCard(borderColor = cs.primary) {
+        Text(if (total == 1) "1 student wants to join" else "$total students want to join", style = MaterialTheme.typography.titleMedium)
+        Text("These classes need your approval. Review each request to let the student in or decline.",
+            style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        classes.forEach { (id, name, students) ->
+            Spacer(Modifier.height(Spacing.sm))
+            HorizontalDivider(color = cs.outlineVariant)
+            Spacer(Modifier.height(Spacing.sm))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(students.take(3).joinToString(", ") + if (students.size > 3) " +${students.size - 3} more" else "",
+                        style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                com.forensim.app.core.designsystem.PrimaryButton("Review (${students.size})", onClick = { onOpen(id) })
             }
         }
     }

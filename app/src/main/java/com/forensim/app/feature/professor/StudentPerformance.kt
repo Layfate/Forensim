@@ -265,15 +265,16 @@ internal fun StudentPerformanceScreen(
                 }
                 item("filter") {
                     Spacer(Modifier.height(Spacing.md))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.xs), verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-                        ResultFilter.entries.forEach { f ->
-                            androidx.compose.material3.FilterChip(selected = filter == f, onClick = { filter = f },
-                                label = { Text("${f.label} (${all.count(f::matches)})") })
+                    // 2x2: All and Passed on top, Failed and Not taken below.
+                    Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                        ResultFilter.entries.chunked(2).forEach { pair ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                                pair.forEach { f ->
+                                    FilterTile(f.label, all.count(f::matches), filter == f, Modifier.weight(1f)) { filter = f }
+                                }
+                            }
                         }
                     }
-                    Text("Passed means at least ${(PASS_MARK * 100).toInt()}% of the points. Scores are shown as points out of the total.",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = Spacing.xs))
                 }
 
                 val graded = card.graded.filter(filter::matches)
@@ -302,7 +303,26 @@ internal fun StudentPerformanceScreen(
     }
 }
 
-/** Filter chips above the quiz lists. */
+/** Selectable filter tile: label over count, outlined when selected. */
+@Composable
+private fun FilterTile(label: String, count: Int, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    androidx.compose.material3.Surface(
+        onClick = onClick,
+        modifier = modifier.semantics { this.selected = selected },
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
+        color = if (selected) cs.surfaceContainerHigh else cs.surfaceContainer,
+        border = androidx.compose.foundation.BorderStroke(if (selected) 2.dp else 1.dp, if (selected) cs.onSurface else cs.outlineVariant),
+    ) {
+        Column(Modifier.padding(horizontal = Spacing.md, vertical = 12.dp)) {
+            Text(label, style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant)
+            Spacer(Modifier.height(4.dp))
+            Text(count.toString(), style = MaterialTheme.typography.headlineSmall)
+        }
+    }
+}
+
+/** Filter tiles above the quiz lists. */
 private enum class ResultFilter(val label: String) {
     ALL("All"), PASSED("Passed"), FAILED("Failed"), NOT_TAKEN("Not taken");
 
@@ -373,7 +393,7 @@ private fun EmptyLine(text: String) {
 
 /** The only colour on this page: green when passed, red when failed. */
 @Composable
-private fun ScorePill(text: String, passed: Boolean) {
+internal fun ScorePill(text: String, passed: Boolean) {
     val c = (if (passed) Accent.EMERALD else Accent.ROSE).colors()
     androidx.compose.material3.Surface(shape = CircleShape, color = c.container, contentColor = c.content) {
         Text(text, style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = com.forensim.app.core.designsystem.TabularNumbers),

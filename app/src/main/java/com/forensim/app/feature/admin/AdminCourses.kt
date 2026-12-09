@@ -1,5 +1,7 @@
 package com.forensim.app.feature.admin
 
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -55,15 +57,11 @@ import com.forensim.app.core.model.LearningModule
  * Courses tab: course → subjects → class sections, with what each level is for, who teaches it
  * and how many students, lessons and quizzes it has.
  */
-internal fun LazyListScope.courseItems(d: AdminData) {
+internal fun LazyListScope.courseItems(d: AdminData, onOpenStudent: (String) -> Unit) {
     val studentsIn = d.enrollments.groupBy { it.classId }.mapValues { (_, e) -> e.map { it.studentId }.toSet() }
     val quizzesIn = d.quizLinks.groupingBy { it.classId }.eachCount()
     val lessonsIn = d.lessonSubjects.groupingBy { it.moduleId }.eachCount()
 
-    item("courses-how") {
-        HowItFits()
-        Spacer(Modifier.height(Spacing.md))
-    }
     if (d.courses.isEmpty()) item("courses-empty") { Banner("No courses yet.", Tone.NEUTRAL) }
 
     d.courses.forEach { course ->
@@ -72,23 +70,8 @@ internal fun LazyListScope.courseItems(d: AdminData) {
         val professors = classes.mapNotNull { it.professorId }.toSet()
         val students = classes.flatMap { studentsIn[it.id].orEmpty() }.toSet()
         item("course-" + course.id) {
-            ForensimCard {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                    Column(Modifier.weight(1f)) {
-                        Text("COURSE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(course.title, style = MaterialTheme.typography.titleMedium)
-                        course.institution?.let {
-                            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                    NeutralChip(if (course.state == "active") "Active" else course.state.replaceFirstChar { it.uppercase() })
-                }
-                if (course.description.isNotBlank()) {
-                    Spacer(Modifier.height(Spacing.sm))
-                    Text(course.description, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-            Spacer(Modifier.height(Spacing.sm))
+            // Only the course name as a heading (needed when there is more than one course).
+            if (d.courses.size > 1) SectionHeader(course.title)
             DashboardStats(
                 "Subjects" to (if (modules.isNotEmpty()) modules.size else classes.mapNotNull { it.moduleId }.distinct().size).toString(),
                 "Classes" to classes.size.toString(),
@@ -112,36 +95,25 @@ internal fun LazyListScope.courseItems(d: AdminData) {
         val loose = classes.filter { k -> modules.none { it.id == k.moduleId } }
         if (loose.isNotEmpty() && modules.isNotEmpty()) item("course-loose-" + course.id) {
             SectionHeader("Classes without a subject")
-            loose.forEach { k -> ClassRow(k, d, studentsIn[k.id]?.size ?: 0, quizzesIn[k.id] ?: 0) }
+            ForensimCard { loose.forEach { k -> ClassRow(k, d, studentsIn[k.id]?.size ?: 0, quizzesIn[k.id] ?: 0) } }
+        }
+        // Everyone enrolled in this course, with the class sections they are in.
+        val people = d.users.filter { it.userId in students }.sortedBy { it.fullName.ifBlank { it.email.orEmpty() }.lowercase() }
+        val classesOf = classes.flatMap { k -> studentsIn[k.id].orEmpty().map { it to k.name } }
+            .groupBy({ it.first }, { it.second })
+        item("course-students-" + course.id) {
+            Spacer(Modifier.height(Spacing.xs))
+            SectionHeader("Students in this course (${people.size})")
+            if (people.isEmpty()) Banner("No students have joined a class in this course yet.", Tone.NEUTRAL)
+            else Text("Tap a student to see their classes, quiz results and cases.", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = Spacing.sm))
+        }
+        items(people, key = { "course-${course.id}-student-" + it.userId }) { u ->
+            CourseStudentCard(u, classesOf[u.userId].orEmpty().sorted()) { onOpenStudent(u.userId) }
         }
     }
 }
 
-/** Three-step explanation of course → subject → class, for anyone new to the admin side. */
-@Composable
-private fun HowItFits() {
-    ForensimCard {
-        Text("How courses are organised", style = MaterialTheme.typography.titleSmall)
-        Spacer(Modifier.height(Spacing.sm))
-        Step(1, "Course", "The whole program, for example Forensic Science for Criminology.")
-        Step(2, "Subject", "One forensic topic in the course, with its own lessons and built-in quizzes.")
-        Step(3, "Class", "A section a professor opens for a subject (4A, 3A …). Students join it with its join code.")
-    }
-}
-
-@Composable
-private fun Step(n: Int, title: String, body: String) {
-    val cs = MaterialTheme.colorScheme
-    Row(Modifier.padding(vertical = 4.dp), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-        Box(Modifier.size(24.dp).clip(RoundedCornerShape(8.dp)).background(cs.surfaceContainerHighest), contentAlignment = Alignment.Center) {
-            Text("$n", style = MaterialTheme.typography.labelMedium, color = cs.onSurface, fontWeight = FontWeight.Bold)
-        }
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.labelLarge)
-            Text(body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
-}
 
 @Composable
 private fun SubjectCard(
@@ -157,7 +129,7 @@ private fun SubjectCard(
     ForensimCard(modifier = Modifier.animateContentSize(), onClick = { open = !open }) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
             Column(Modifier.weight(1f)) {
-                Text(m.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(m.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
                     listOf(
                         "$lessons lesson${if (lessons == 1) "" else "s"}",
@@ -165,6 +137,7 @@ private fun SubjectCard(
                         "$students student${if (students == 1) "" else "s"}",
                     ).joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
             NeutralChip(if (m.published) "Published" else "Hidden")
@@ -218,6 +191,27 @@ private fun ClassRow(k: CourseClass, d: AdminData, students: Int, quizzes: Int) 
                     else -> "Anyone can join"
                 },
             )
+        }
+    }
+}
+
+/** A student in the course: initials, name, email, their class sections; opens the student page. */
+@Composable
+private fun CourseStudentCard(u: com.forensim.app.core.model.AdminUser, classes: List<String>, onClick: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    ForensimCard(onClick = onClick, modifier = Modifier.padding(bottom = Spacing.sm)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.md)) {
+            Box(Modifier.size(48.dp).clip(androidx.compose.foundation.shape.CircleShape).background(cs.surfaceContainerHighest),
+                contentAlignment = Alignment.Center) { Text(initialsOf(u), style = MaterialTheme.typography.titleSmall) }
+            Column(Modifier.weight(1f)) {
+                Text(u.fullName.ifBlank { "(no name)" }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(u.email.orEmpty(), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(6.dp))
+                Text(classes.joinToString(" · ").ifBlank { "No class" }, style = MaterialTheme.typography.labelMedium,
+                    color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Icon(androidx.compose.material.icons.Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = "Open student page",
+                tint = cs.onSurfaceVariant)
         }
     }
 }

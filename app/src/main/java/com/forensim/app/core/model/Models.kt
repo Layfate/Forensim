@@ -539,6 +539,36 @@ data class AdminUser(
     @SerialName("created_at") val createdAt: String,
 )
 
+/** Admin student page: a submitted quiz with its title, and a case run with its scenario title. */
+@Serializable
+data class QuizBrief(val title: String = "Quiz", val kind: String = "practice")
+
+@Serializable
+data class StudentQuizRow(
+    val id: String,
+    @SerialName("quiz_id") val quizId: String,
+    val status: String,
+    @SerialName("submitted_at") val submittedAt: String? = null,
+    val late: Boolean = false,
+    val score: Double? = null,
+    @SerialName("max_score") val maxScore: Double? = null,
+    val quiz: QuizBrief? = null,
+)
+
+@Serializable
+data class ScenarioBrief(val title: String = "Crime scene case")
+
+@Serializable
+data class StudentCaseRow(
+    val id: String,
+    val status: String,
+    @SerialName("started_at") val startedAt: String? = null,
+    @SerialName("submitted_at") val submittedAt: String? = null,
+    val score: Double? = null,
+    @SerialName("max_score") val maxScore: Double? = null,
+    val scenario: ScenarioBrief? = null,
+)
+
 /** One lesson row reduced to its subject, for per-subject lesson counts on the admin Courses tab. */
 @Serializable
 data class LessonModuleRef(@SerialName("module_id") val moduleId: String? = null)

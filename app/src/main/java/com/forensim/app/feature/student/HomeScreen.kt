@@ -209,7 +209,7 @@ class StudentDashboardViewModel(private val c: AppContainer) : ViewModel() {
     var state by mutableStateOf<Load<StudentDashboard>>(Load.Loading); private set
     var joinBusy by mutableStateOf(false); private set
     var joinError by mutableStateOf<String?>(null); private set
-    /** Latest notifications (new quizzes in the student's classes), newest first. */
+    /** Latest notifications (new quizzes, join request results), newest first. */
     var notifications by mutableStateOf<List<com.forensim.app.core.model.AppNotification>>(emptyList()); private set
     val unread: List<com.forensim.app.core.model.AppNotification> get() = notifications.filter { it.unread }
 
@@ -388,8 +388,21 @@ fun HomeScreen(
                     // Admin announcement (system_settings.system_notice); hidden when blank.
                     d.notice?.let { Banner(it, Tone.NEUTRAL, com.forensim.app.core.designsystem.PhIcons.Megaphone) }
                 }
-                if (vm.unread.isNotEmpty()) item("new-quizzes") {
-                    NewQuizzesCard(vm.unread, onOpen = { n -> vm.markRead(listOf(n.id)); n.quizId?.let(openQuiz) },
+                // Class membership news (approved, declined, removed): shown once on Home until tapped.
+                vm.unread.filter { it.kind == "join_result" }.forEach { n ->
+                    item("class-news-${n.id}") {
+                        ForensimCard(onClick = { vm.markRead(listOf(n.id)) }) {
+                            Text(n.title, style = MaterialTheme.typography.titleSmall)
+                            Text(n.body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Tap to dismiss", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 4.dp))
+                        }
+                        Spacer(Modifier.height(Spacing.sm))
+                    }
+                }
+                val unreadQuizzes = vm.unread.filter { it.kind == "quiz" }
+                if (unreadQuizzes.isNotEmpty()) item("new-quizzes") {
+                    NewQuizzesCard(unreadQuizzes, onOpen = { n -> vm.markRead(listOf(n.id)); n.quizId?.let(openQuiz) },
                         onDismissAll = { vm.markRead() })
                     Spacer(Modifier.height(Spacing.sm))
                 }
@@ -861,7 +874,9 @@ private fun NotificationsSheet(vm: StudentDashboardViewModel, onDismiss: () -> U
                         containerColor = if (n.unread) accent.colors().card else MaterialTheme.colorScheme.surfaceContainer,
                         borderColor = if (n.unread) accent.colors().border else MaterialTheme.colorScheme.outlineVariant) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                            com.forensim.app.core.designsystem.AccentIconTile(com.forensim.app.core.designsystem.PhIcons.Exam, accent, size = 36.dp)
+                            com.forensim.app.core.designsystem.AccentIconTile(
+                                if (n.kind == "join_result") com.forensim.app.core.designsystem.PhIcons.UsersThree else com.forensim.app.core.designsystem.PhIcons.Exam,
+                                accent, size = 36.dp)
                             Column(Modifier.weight(1f)) {
                                 Text(n.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 Text(n.body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

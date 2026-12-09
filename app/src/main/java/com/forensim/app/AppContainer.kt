@@ -56,6 +56,14 @@ class AppContainer(context: Context) {
     }
 
     init {
+        // Back online (or on another network): start from fresh connections.
+        runCatching {
+            val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+            cm.registerDefaultNetworkCallback(object : android.net.ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: android.net.Network) = supabase.resetConnections()
+                override fun onLost(network: android.net.Network) = supabase.resetConnections()
+            })
+        }
         // Load the user's profile and photo on sign-in; forget them on sign-out.
         appScope.launch {
             auth.state.collect { s ->

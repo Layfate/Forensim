@@ -1005,6 +1005,21 @@ class StaffRepository(private val client: SupabaseClient) {
         }, JsonElement.serializer())
     }
 
+    /** Admin student page: every submitted quiz (newest first) with the quiz title. */
+    suspend fun studentQuizResults(studentId: String): List<com.forensim.app.core.model.StudentQuizRow> =
+        client.select("quiz_attempts?select=id,quiz_id,status,submitted_at,late,score,max_score,quiz:quizzes(title,kind)" +
+            "&student_id=eq.$studentId&status=eq.submitted&order=submitted_at.desc&limit=100",
+            ListSerializer(com.forensim.app.core.model.StudentQuizRow.serializer()))
+
+    /** Admin student page: crime scene case runs with the scenario title. */
+    suspend fun studentCaseResults(studentId: String): List<com.forensim.app.core.model.StudentCaseRow> =
+        client.select("simulation_attempts?select=id,status,started_at,submitted_at,score,max_score,scenario:simulation_scenarios(title)" +
+            "&student_id=eq.$studentId&order=started_at.desc&limit=50",
+            ListSerializer(com.forensim.app.core.model.StudentCaseRow.serializer()))
+
+    suspend fun studentLessonCount(studentId: String): Int =
+        lessonProgress(listOf(studentId)).size
+
     suspend fun adminUsers(): List<AdminUser> =
         client.rpc("admin_list_users", JsonObject(emptyMap()), ListSerializer(AdminUser.serializer()))
 

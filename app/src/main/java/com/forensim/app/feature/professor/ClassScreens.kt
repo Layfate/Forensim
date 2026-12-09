@@ -1,5 +1,6 @@
 package com.forensim.app.feature.professor
 
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import com.forensim.app.core.model.scheduleLine
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -332,6 +333,7 @@ private fun ClassCreatedDialog(k: CourseClass, onOpen: () -> Unit, onDismiss: ()
 internal fun ProfessorClassDetail(
     vm: ProfessorViewModel,
     classId: String,
+    startOnStudents: Boolean = false,
     onBack: () -> Unit,
     openLesson: (String) -> Unit,
     openQuizBuilder: (String) -> Unit,
@@ -374,7 +376,9 @@ internal fun ProfessorClassDetail(
     val chatRepo = com.forensim.app.ui.LocalAppContainer.current.chat
     androidx.compose.runtime.LaunchedEffect(classId) { chatRepo.prefetch(classId) }
     var headerExpanded by rememberSaveable(classId) { mutableStateOf(false) }
-    var section by rememberSaveable(classId) { mutableStateOf(com.forensim.app.core.designsystem.ClassSection.LESSONS) }
+    var section by rememberSaveable(classId) {
+        mutableStateOf(if (startOnStudents) com.forensim.app.core.designsystem.ClassSection.STUDENTS else com.forensim.app.core.designsystem.ClassSection.LESSONS)
+    }
     val showQuizzes = section == com.forensim.app.core.designsystem.ClassSection.QUIZZES
     val showStudents = section == com.forensim.app.core.designsystem.ClassSection.STUDENTS
     // Quizzes tab: Graded or Practice (graded first, since those count).
@@ -478,6 +482,23 @@ internal fun ProfessorClassDetail(
                         "Quizzes" to (classQuizzes.size + shared.count { d.isQuizUnlocked(k, it) }).toString())
                 }
 
+                // Requests waiting: a clear button to the list (it lives under Students).
+                if (pending.isNotEmpty() && section != com.forensim.app.core.designsystem.ClassSection.STUDENTS) item("requests-cta") {
+                    Spacer(Modifier.height(Spacing.md))
+                    com.forensim.app.core.designsystem.ForensimCard(onClick = { section = com.forensim.app.core.designsystem.ClassSection.STUDENTS },
+                        borderColor = MaterialTheme.colorScheme.primary) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Join requests (${pending.size})", style = MaterialTheme.typography.titleSmall)
+                                Text(pending.take(3).joinToString(", ") { d.name(it.studentId) } +
+                                    if (pending.size > 3) " +${pending.size - 3} more" else "",
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            com.forensim.app.core.designsystem.PrimaryButton("Review", onClick = { section = com.forensim.app.core.designsystem.ClassSection.STUDENTS })
+                        }
+                    }
+                }
                 item("tabs") {
                     Spacer(Modifier.height(Spacing.md))
                     com.forensim.app.core.designsystem.ClassSectionTabs(
@@ -514,7 +535,6 @@ internal fun ProfessorClassDetail(
                             if (open) "Visible to students" else "Locked").joinToString(" · "),
                         modifier = Modifier.padding(bottom = Spacing.xs),
                         onClick = { openLesson(l.id) },
-                        leading = { LockBadge(open) },
                         trailing = {
                             Switch(checked = open, onCheckedChange = { vm.setLessonUnlocked(k, l, it) },
                                 modifier = Modifier.semantics { contentDescription = "Unlock ${l.title} for students" })
@@ -662,29 +682,17 @@ internal fun ProfessorClassDetail(
                     if (roster.isEmpty()) item("no-students") {
                         Text("No students yet. Share the class code above.", style = MaterialTheme.typography.bodyMedium)
                     }
-                    item("roster") {
-                        if (roster.isNotEmpty()) ForensimCard {
-                            val lessonIds = lessons.map { it.id }.toSet()
-                            val quizIds = (classQuizzes + shared).map { it.id }.toSet()
-                            roster.forEachIndexed { i, e ->
-                                if (i > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                                val done = d.progress.count { it.studentId == e.studentId && it.lessonId in lessonIds }
-                                val graded = d.quizAttempts.filter { it.studentId == e.studentId && it.status == "submitted" && it.quizId in quizIds }
-                                Row(Modifier.fillMaxWidth().padding(vertical = Spacing.xs), verticalAlignment = Alignment.CenterVertically) {
-                                    // Tap a student to see their performance in this class (and download it).
-                                    Column(Modifier.weight(1f).clickable(onClickLabel = "View performance") { openStudent(k.id, e.studentId) }
-                                        .padding(vertical = Spacing.xs)) {
-                                        Text(d.name(e.studentId), style = MaterialTheme.typography.bodyLarge)
-                                        Text("$done/$unlocked lessons done · Quiz avg ${avgPct(graded.map { it.score to it.maxScore }).replace("-", "\u2014")}",
-                                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                    com.forensim.app.core.designsystem.IconButton(onClick = { removing = e.studentId }) {
-                                        Icon(Icons.Outlined.PersonRemove, contentDescription = "Remove ${d.name(e.studentId)} from the class",
-                                            tint = MaterialTheme.colorScheme.error)
-                                    }
-                                }
-                            }
-                        }
+                    val lessonIds = lessons.map { it.id }.toSet()
+                    val quizIds = (classQuizzes + shared).map { it.id }.toSet()
+                    items(roster, key = { "student-" + it.studentId }) { e ->
+                        val done = d.progress.count { it.studentId == e.studentId && it.lessonId in lessonIds }
+                        val graded = d.quizAttempts.filter { it.studentId == e.studentId && it.status == "submitted" && it.quizId in quizIds }
+                        StudentRosterCard(
+                            name = d.name(e.studentId),
+                            details = "$done/$unlocked lessons done · Quiz avg ${avgPct(graded.map { it.score to it.maxScore }).replace("-", "—")}",
+                            onOpen = { openStudent(k.id, e.studentId) },
+                            onRemove = { removing = e.studentId },
+                        )
                     }
                 }
 
@@ -820,5 +828,31 @@ private fun ClassHeaderCard(
             }
         }
       }
+    }
+}
+
+/** One tappable card per student: initials, name, progress, a remove button and a chevron. */
+@Composable
+private fun StudentRosterCard(name: String, details: String, onOpen: () -> Unit, onRemove: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    com.forensim.app.core.designsystem.ForensimCard(onClick = onOpen, modifier = Modifier.padding(bottom = Spacing.xs),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(start = Spacing.md, end = Spacing.xs, top = 10.dp, bottom = 10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+            val initials = name.split(' ').filter { it.isNotBlank() && it.first().isLetter() }.take(2)
+                .joinToString("") { it.first().uppercase() }.ifEmpty { "?" }
+            androidx.compose.foundation.layout.Box(Modifier.size(40.dp).background(cs.surfaceContainerHighest, androidx.compose.foundation.shape.CircleShape),
+                contentAlignment = Alignment.Center) {
+                Text(initials, style = MaterialTheme.typography.titleSmall)
+            }
+            Column(Modifier.weight(1f)) {
+                Text(name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                Text(details, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            }
+            com.forensim.app.core.designsystem.IconButton(onClick = onRemove) {
+                Icon(Icons.Outlined.PersonRemove, contentDescription = "Remove $name from the class", tint = cs.onSurfaceVariant)
+            }
+            Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null, tint = cs.onSurfaceVariant)
+        }
     }
 }

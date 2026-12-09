@@ -1,5 +1,8 @@
 package com.forensim.app.feature.admin
 
+import androidx.compose.material3.Icon
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.foundation.layout.width
 import com.forensim.app.core.designsystem.DashboardStats
 import com.forensim.app.core.designsystem.PageIntro
 import com.forensim.app.core.designsystem.WorkspaceDestination
@@ -103,7 +106,8 @@ class AdminViewModel(private val c: AppContainer) : ViewModel() {
 
     fun load() {
         viewModelScope.launch {
-            state = try {
+            if (state is Load.Error) state = Load.Loading
+            state = try { kotlinx.coroutines.coroutineScope {
                 val users = async { c.staff.adminUsers() }
                 val courses = async { c.staff.courses() }
                 val classes = async { c.staff.classes() }
@@ -116,7 +120,7 @@ class AdminViewModel(private val c: AppContainer) : ViewModel() {
                 val lessons = async { runCatching { c.staff.lessonSubjects() }.getOrDefault(emptyList()) }
                 val quizLinks = async { runCatching { c.staff.quizClassLinks() }.getOrDefault(emptyList()) }
                 Load.Ready(AdminData(users.await(), courses.await(), classes.await(), stats.await(), audit.await(), settings.await(),
-                    modules.await(), enrollments.await(), lessons.await(), quizLinks.await()))
+                    modules.await(), enrollments.await(), lessons.await(), quizLinks.await())) }
             } catch (e: ApiException) {
                 Load.Error(e.message)
             }
@@ -129,7 +133,7 @@ class AdminViewModel(private val c: AppContainer) : ViewModel() {
         viewModelScope.launch {
             message = try {
                 c.staff.adminSetRole(u.userId, role, if (archived) "archived" else "active"); load()
-                (if (archived) "Archived " else "Restored ") + u.fullName.ifBlank { u.email ?: "account" }
+                (if (archived) "Archived " else "Unarchived ") + u.fullName.ifBlank { u.email ?: "account" }
             } catch (e: ApiException) { e.message }
         }
     }
@@ -170,16 +174,20 @@ fun AdminApp(user: UserAccount) {
     val vm = appViewModel { AdminViewModel(it) }
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var archiving by remember { mutableStateOf<AdminUser?>(null) }
+    var unarchiving by remember { mutableStateOf<AdminUser?>(null) }
+    var viewingStudent by rememberSaveable { mutableStateOf<String?>(null) }
     var category by rememberSaveable { mutableStateOf(UserCategory.STUDENTS) }
     var showProfile by rememberSaveable { mutableStateOf(false) }
     var showReports by rememberSaveable { mutableStateOf(false) }
     var userQuery by rememberSaveable { mutableStateOf("") }
-    var creating by rememberSaveable { mutableStateOf(false) }
+    var creating by rememberSaveable { mutableStateOf<Role?>(null) }
     var auditFilter by rememberSaveable { mutableStateOf<String?>(null) }
     val current = AdminTab.entries[tab]
     val tabStates = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     androidx.activity.compose.BackHandler(showProfile) { showProfile = false }
     androidx.activity.compose.BackHandler(showReports) { showReports = false }
+    androidx.activity.compose.BackHandler(viewingStudent != null) { viewingStudent = null }
+    val student = viewingStudent?.let { id -> (vm.state as? Load.Ready)?.data?.let { d -> d.users.firstOrNull { it.userId == id }?.let { it to d } } }
     WorkspaceScaffold(
         destinations = AdminTab.entries.mapIndexed { index, destination ->
             val compactLabel = when (destination) {
@@ -191,11 +199,16 @@ fun AdminApp(user: UserAccount) {
                 tab = index
                 showProfile = false
                 showReports = false
+                viewingStudent = null
             }
         },
-        showNavigation = !showProfile && !showReports,
+        showNavigation = !showProfile && !showReports && student == null,
     ) {
-        if (showProfile) {
+        if (student != null) {
+            AdminStudentScreen(student.first, student.second,
+                onArchive = { archiving = student.first }, onUnarchive = { unarchiving = student.first },
+                onBack = { viewingStudent = null })
+        } else if (showProfile) {
             ProfileScreen(user, onBack = { showProfile = false })
         } else if (showReports) {
             com.forensim.app.feature.report.ReportReviewScreen(onBack = { showReports = false })
@@ -205,7 +218,7 @@ fun AdminApp(user: UserAccount) {
                     WorkspaceList(Modifier.padding(inner)) {
                         item("overview") {
                             val description = when (current) {
-                                AdminTab.USERS -> "Students sign up themselves. Add professor accounts here, and archive accounts that are no longer used."
+                                AdminTab.USERS -> "Students sign up themselves. Add professor and administrator accounts here, and archive accounts that are no longer used."
                                 AdminTab.COURSES -> "See how the program is organised: each subject, the classes professors opened for it, their join codes and how many students are in them."
                                 AdminTab.REPORTS -> "Track activity across classes, assessments and the AI tutor."
                                 AdminTab.AUDIT -> "A plain-language history of the important changes made by administrators and professors."
@@ -217,8 +230,12 @@ fun AdminApp(user: UserAccount) {
                         when (current) {
                             AdminTab.USERS -> {
                                 item("user-add") {
-                                    PrimaryButton("Add professor account", onClick = { vm.accountError = null; creating = true },
-                                        modifier = Modifier.fillMaxWidth())
+                                    Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                                        PrimaryButton("Add professor", onClick = { vm.accountError = null; creating = Role.PROFESSOR },
+                                            modifier = Modifier.weight(1f))
+                                        androidx.compose.material3.OutlinedButton(onClick = { vm.accountError = null; creating = Role.ADMIN },
+                                            modifier = Modifier.weight(1f).heightIn(min = Spacing.touchTarget)) { Text("Add admin") }
+                                    }
                                 }
                                 item("user-categories") {
                                     UserCategoryTabs(category, counts = UserCategory.entries.associateWith { c -> d.users.count(c::matches) }) { category = it }
@@ -238,11 +255,12 @@ fun AdminApp(user: UserAccount) {
                                 }
                                 items(users, key = { it.userId }) { u ->
                                     UserCard(u, isMe = u.userId == user.id,
+                                        onOpen = if (u.role.equals("student", true)) ({ viewingStudent = u.userId }) else null,
                                         onArchive = { archiving = u },
-                                        onRestore = { vm.setArchived(u, archived = false) })
+                                        onRestore = { unarchiving = u })
                                 }
                             }
-                            AdminTab.COURSES -> courseItems(d)
+                            AdminTab.COURSES -> courseItems(d, onOpenStudent = { viewingStudent = it })
                             AdminTab.REPORTS -> {
                                 val stats = d.stats
                                 item("flagged") {
@@ -279,12 +297,21 @@ fun AdminApp(user: UserAccount) {
             }
         }
     }
-    if (creating) CreateAccountDialog(vm, onDismiss = { creating = false })
+    creating?.let { r -> CreateAccountDialog(vm, initialRole = r, onDismiss = { creating = null }) }
+    unarchiving?.let { u ->
+        AlertDialog(
+            onDismissRequest = { unarchiving = null },
+            title = { Text("Unarchive account?") },
+            text = { Text("${u.fullName.ifBlank { u.email ?: "This account" }} becomes active again and can sign in. Their earlier classes, progress and results are still there.") },
+            confirmButton = { TextButton(onClick = { vm.setArchived(u, archived = false); unarchiving = null }) { Text("Unarchive") } },
+            dismissButton = { TextButton(onClick = { unarchiving = null }) { Text("Cancel") } },
+        )
+    }
     archiving?.let { u ->
         AlertDialog(
             onDismissRequest = { archiving = null },
             title = { Text("Archive account?") },
-            text = { Text("${u.fullName.ifBlank { u.email ?: "This account" }} will be inactive and can't sign in. Their classes, progress, quiz attempts and case results are kept, and you can restore the account at any time from Archived.") },
+            text = { Text("${u.fullName.ifBlank { u.email ?: "This account" }} will be inactive and can't sign in. Their classes, progress, quiz attempts and case results are kept, and you can unarchive the account at any time from Archived.") },
             confirmButton = { TextButton(onClick = { vm.setArchived(u, archived = true); archiving = null }) { Text("Archive") } },
             dismissButton = { TextButton(onClick = { archiving = null }) { Text("Cancel") } },
         )
@@ -292,11 +319,11 @@ fun AdminApp(user: UserAccount) {
 }
 
 /** The account lists: one tab per role, plus archived (inactive) accounts of any role. */
-private enum class UserCategory(val label: String, val accent: Accent, val icon: androidx.compose.ui.graphics.vector.ImageVector, val empty: String) {
+internal enum class UserCategory(val label: String, val accent: Accent, val icon: androidx.compose.ui.graphics.vector.ImageVector, val empty: String) {
     STUDENTS("Students", Accent.SKY, com.forensim.app.core.designsystem.PhIcons.Student, "No student accounts yet. Students create their own account in the app."),
-    PROFESSORS("Professors", Accent.VIOLET, com.forensim.app.core.designsystem.PhIcons.ChalkboardTeacher, "No professor accounts yet. Add one with \"Add professor account\"."),
+    PROFESSORS("Professors", Accent.VIOLET, com.forensim.app.core.designsystem.PhIcons.ChalkboardTeacher, "No professor accounts yet. Add one with \"Add professor\"."),
     ADMINS("Admins", Accent.AMBER, com.forensim.app.core.designsystem.PhIcons.ShieldCheck, "No other administrators."),
-    ARCHIVED("Archived", Accent.ROSE, com.forensim.app.core.designsystem.PhIcons.Archive, "No archived accounts.");
+    ARCHIVED("Archived", Accent.ROSE, com.forensim.app.core.designsystem.PhIcons.Archive, "No archived accounts. Archived accounts appear here, and you can unarchive them at any time.");
 
     fun matches(u: AdminUser): Boolean = when (this) {
         ARCHIVED -> u.status != "active"
@@ -312,24 +339,66 @@ private fun roleAccent(role: String) = when (role.lowercase()) {
     else -> Accent.SKY
 }
 
+/** The four account lists as a 2x2 grid of tappable tiles: label, count, selected outline. */
 @Composable
 private fun UserCategoryTabs(selected: UserCategory, counts: Map<UserCategory, Int>, onSelect: (UserCategory) -> Unit) {
-    androidx.compose.foundation.layout.FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
-        verticalArrangement = Arrangement.spacedBy(Spacing.xs),
-    ) {
-        UserCategory.entries.forEach { c ->
-            androidx.compose.material3.FilterChip(selected = c == selected, onClick = { onSelect(c) },
-                label = { Text("${c.label} (${counts[c] ?: 0})") })
+    Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+        UserCategory.entries.chunked(2).forEach { pair ->
+            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                pair.forEach { c -> CategoryTile(c, counts[c] ?: 0, c == selected, Modifier.weight(1f)) { onSelect(c) } }
+            }
         }
     }
 }
 
 @Composable
-private fun UserCard(u: AdminUser, isMe: Boolean, onArchive: () -> Unit, onRestore: () -> Unit) {
+private fun CategoryTile(c: UserCategory, count: Int, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    androidx.compose.material3.Surface(
+        onClick = onClick, modifier = modifier.semantics { this.selected = selected },
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
+        color = if (selected) cs.surfaceContainerHigh else cs.surfaceContainer,
+        border = androidx.compose.foundation.BorderStroke(if (selected) 2.dp else 1.dp, if (selected) roleColor(c) else cs.outlineVariant),
+    ) {
+        Column(Modifier.padding(horizontal = Spacing.md, vertical = 12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                androidx.compose.foundation.layout.Box(Modifier.size(8.dp).background(roleColor(c), androidx.compose.foundation.shape.CircleShape))
+                Spacer(Modifier.width(6.dp))
+                Text(c.label, style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant)
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(count.toString(), style = MaterialTheme.typography.headlineSmall)
+        }
+    }
+}
+
+/** Role colours on the admin side: students green, professors blue, admins maroon, archived grey. */
+@Composable
+internal fun roleColor(c: UserCategory): androidx.compose.ui.graphics.Color = when (c) {
+    UserCategory.STUDENTS -> Accent.EMERALD.colors().content
+    UserCategory.PROFESSORS -> Accent.SKY.colors().content
+    UserCategory.ADMINS -> Accent.MAROON.colors().content
+    UserCategory.ARCHIVED -> MaterialTheme.colorScheme.outline
+}
+
+@Composable
+internal fun RoleLabel(c: UserCategory, text: String) {
+    val colors = when (c) {
+        UserCategory.STUDENTS -> Accent.EMERALD.colors().let { it.container to it.content }
+        UserCategory.PROFESSORS -> Accent.SKY.colors().let { it.container to it.content }
+        UserCategory.ADMINS -> Accent.MAROON.colors().let { it.container to it.content }
+        UserCategory.ARCHIVED -> MaterialTheme.colorScheme.surfaceContainerHighest to MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    androidx.compose.material3.Surface(shape = androidx.compose.foundation.shape.CircleShape, color = colors.first, contentColor = colors.second) {
+        Text(text, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
+    }
+}
+
+@Composable
+private fun UserCard(u: AdminUser, isMe: Boolean, onOpen: (() -> Unit)?, onArchive: () -> Unit, onRestore: () -> Unit) {
     val archived = u.status != "active"
     val role = Role.from(u.role)?.label ?: u.role
-    ForensimCard {
+    ForensimCard(onClick = onOpen) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
             androidx.compose.foundation.layout.Box(
                 Modifier.size(42.dp).clip(androidx.compose.foundation.shape.CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHighest),
@@ -345,14 +414,16 @@ private fun UserCard(u: AdminUser, isMe: Boolean, onArchive: () -> Unit, onResto
                 Text(u.email ?: "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             }
-            com.forensim.app.core.designsystem.NeutralChip(if (archived) "Archived" else role)
+            RoleLabel(UserCategory.entries.first { it.matches(u) }, if (archived) "Archived" else role)
+            if (onOpen != null) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = "Open student page",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (!isMe) {
             Spacer(Modifier.height(Spacing.xs))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Joined ${fmtDay(u.createdAt)}", style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-                if (archived) AccentActionButton("Restore", com.forensim.app.core.designsystem.PhIcons.ArrowCounterClockwise, Accent.EMERALD, onRestore)
+                if (archived) AccentActionButton("Unarchive", com.forensim.app.core.designsystem.PhIcons.ArrowCounterClockwise, Accent.EMERALD, onRestore)
                 else AccentActionButton("Archive", com.forensim.app.core.designsystem.PhIcons.Archive, Accent.ROSE, onArchive)
             }
         }
@@ -361,7 +432,7 @@ private fun UserCard(u: AdminUser, isMe: Boolean, onArchive: () -> Unit, onResto
 
 /** Tinted pill button (icon + label) used for Archive and Restore. */
 @Composable
-private fun AccentActionButton(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, accent: Accent, onClick: () -> Unit) {
+internal fun AccentActionButton(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, accent: Accent, onClick: () -> Unit) {
     val c = accent.colors()
     androidx.compose.material3.Surface(
         onClick = onClick,
@@ -378,7 +449,7 @@ private fun AccentActionButton(label: String, icon: androidx.compose.ui.graphics
     }
 }
 
-private fun fmtDay(iso: String) = runCatching {
+internal fun fmtDay(iso: String) = runCatching {
     OffsetDateTime.parse(iso).atZoneSameInstant(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("d MMM yyyy"))
 }.getOrDefault("")
 
@@ -427,12 +498,12 @@ private fun fmt(iso: String) = runCatching {
 }.getOrDefault(iso)
 
 @Composable
-private fun CreateAccountDialog(vm: AdminViewModel, onDismiss: () -> Unit) {
+private fun CreateAccountDialog(vm: AdminViewModel, initialRole: Role, onDismiss: () -> Unit) {
     var name by rememberSaveable { mutableStateOf("") }
     var email by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
     // Students sign up themselves; administrators create staff accounts only.
-    var role by rememberSaveable { mutableStateOf(Role.PROFESSOR) }
+    var role by rememberSaveable { mutableStateOf(initialRole) }
     val emailOk = Regex("""^[^@\s]+@[^@\s]+\.[^@\s]+$""").matches(email.trim())
     val passwordOk = com.forensim.app.core.auth.PasswordPolicy.isValid(password)
     AlertDialog(
