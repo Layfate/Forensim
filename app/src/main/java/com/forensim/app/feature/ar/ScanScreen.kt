@@ -31,6 +31,19 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.activity.compose.BackHandler
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.ui.layout.boundsInParent
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material3.IconButton
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Print
@@ -105,6 +118,10 @@ private fun ScanView() {
     var surface by remember { mutableStateOf<GLSurfaceView?>(null) }
     var cameraError by remember { mutableStateOf<String?>(null) }
     val found by renderer.found.collectAsState()
+    val tracking by renderer.tracking.collectAsState()
+    // The evidence file open full-screen (stays open if the picture goes out of view).
+    var reading by remember { mutableStateOf<ScanTarget?>(null) }
+    BackHandler(enabled = reading != null) { reading = null }
 
     // The found picture's evidence file, drawn as a card in the scene.
     LaunchedEffect(found) {
@@ -171,22 +188,36 @@ private fun ScanView() {
             modifier = Modifier.fillMaxSize(),
         )
 
+        // Pinch to zoom the evidence file card, double tap to fit it again.
+        if (found != null) Box(
+            Modifier.fillMaxSize()
+                .pointerInput(renderer) { detectTransformGestures { _, _, zoom, _ -> renderer.userZoom *= zoom } }
+                .pointerInput(renderer) { detectTapGestures(onDoubleTap = { renderer.resetZoom() }) },
+        )
+
         // Searching: a scanning frame in the middle of the view.
         if (found == null) ScanFrame(Modifier.align(Alignment.Center))
 
         // Status chip at the top.
         Row(
             Modifier.align(Alignment.TopCenter).padding(top = Spacing.md)
+                .onGloballyPositioned { renderer.safeTopPx = it.boundsInParent().bottom }
                 .background(HudPanel.copy(alpha = 0.85f)).padding(horizontal = 12.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Box(Modifier.size(8.dp).background(if (found != null) Color(0xFF4BE38A) else HudYellow, CircleShape))
-            Text(found?.let { "${it.content.title.uppercase()} IDENTIFIED" } ?: "SCANNING FOR EVIDENCE",
+            Box(Modifier.size(8.dp).background(when {
+                found == null -> HudYellow
+                tracking -> Color(0xFF4BE38A)
+                else -> HudCyan
+            }, CircleShape))
+            Text(found?.let { "${it.content.title.uppercase()} ${if (tracking) "IDENTIFIED" else "PINNED"}" } ?: "SCANNING FOR EVIDENCE",
                 color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
         }
 
         // Hint and the print button at the bottom.
-        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(Spacing.md),
+        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+            .onGloballyPositioned { renderer.safeBottomPx = it.boundsInParent().top }
+            .padding(Spacing.md),
             verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
             Column(
                 Modifier.fillMaxWidth().drawBehind { hudFrame(HudPanel.copy(alpha = 0.88f)) }.padding(horizontal = 16.dp, vertical = 12.dp),
@@ -194,7 +225,7 @@ private fun ScanView() {
             ) {
                 Text("CURRENT OBJECTIVE", color = HudCyan, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp)
                 Text(cameraError ?: if (found != null)
-                    "Move the phone back to read the evidence file standing beside the picture. Keep the picture in view."
+                    "The file stays pinned beside the picture as you move. Pinch to zoom, double tap to reset, or tap Read file."
                 else "Point the camera at a scan card: ${ScanTargets.all.joinToString(", ") { it.content.title.lowercase() }}. Hold it flat and well lit.",
                     color = Color.White, fontSize = 15.sp, lineHeight = 20.sp)
             }
@@ -204,25 +235,21 @@ private fun ScanView() {
                 Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(Spacing.xs)); Text("Print scan cards")
             }
-        }
-    }
-
-    // The 3D view runs only while the screen is visible.
-    DisposableEffect(lifecycle, surface) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> surface?.onResume()
-                Lifecycle.Event.ON_PAUSE -> surface?.onPause()
-                else -> Unit
+            found?.let { t ->
+                OutlinedButton(onClick = { reading = t },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(containerColor = Color.Black.copy(alpha = 0.55f), contentColor = Color.White)) {
+                    Icon(Icons.Outlined.Description, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(Spacing.xs)); Text("Read file")
+                }
             }
         }
-        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) surface?.onResume()
-        lifecycle.addObserver(observer)
-        onDispose {
-            lifecycle.removeObserver(observer)
-            surface?.onPause()
-        }
+
+        reading?.let { EvidenceFileView(it.content, onClose = { reading = null }) }
     }
+
+    // The rotation sensor (keeps the card pinned in place) and the 3D view run only while the screen is visible.
+    RotationSensorEffect(surface, renderer::onRotation)
 }
 
 /** Corner brackets with a line sweeping down between them: "looking for a picture". */
@@ -247,3 +274,51 @@ private fun ScanFrame(modifier: Modifier = Modifier) {
         drawLine(HudCyan, Offset(8.dp.toPx(), y), Offset(size.width - 8.dp.toPx(), y), strokeWidth = 2.dp.toPx())
     }
 }
+
+/** The evidence file as plain, large text over the camera, scrollable: the readable version of the AR card. */
+@Composable
+private fun EvidenceFileView(c: HoloCardContent, onClose: () -> Unit) {
+    Box(
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.9f))
+            // Taps on the backdrop don't reach the camera view underneath.
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
+    ) {
+        Column(
+            Modifier.fillMaxSize().padding(Spacing.md).drawBehind { hudFrame(HudPanel) }
+                .verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(verticalAlignment = Alignment.Top) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(c.title.uppercase(), color = HudCyan, fontSize = 24.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, lineHeight = 28.sp)
+                    Text(c.kicker.uppercase(), color = HudMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp)
+                }
+                IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, contentDescription = "Close", tint = Color.White) }
+            }
+            FileSection("Description") { FileBody(c.description) }
+            if (c.facts.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                c.facts.forEach { (k, v) -> Column(Modifier.weight(1f)) { FileCaption(k); FileBody(v) } }
+            }
+            if (c.bullets.isNotEmpty()) FileSection(c.bulletsCaption) {
+                c.bullets.forEach { b ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(Modifier.padding(top = 8.dp).size(6.dp).background(HudCyan))
+                        FileBody(b)
+                    }
+                }
+            }
+            c.notes.forEach { (k, v) -> FileSection(k) { FileBody(v) } }
+        }
+    }
+}
+
+@Composable
+private fun FileSection(caption: String, content: @Composable () -> Unit) =
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { FileCaption(caption); content() }
+
+@Composable
+private fun FileCaption(text: String) =
+    Text(text.uppercase(), color = HudCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp)
+
+@Composable
+private fun FileBody(text: String) = Text(text, color = Color.White, fontSize = 17.sp, lineHeight = 24.sp)

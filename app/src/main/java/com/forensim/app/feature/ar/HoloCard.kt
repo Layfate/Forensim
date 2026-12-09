@@ -40,6 +40,8 @@ data class HoloCardContent(
 object HoloCardArt {
     private const val W = 900
     private const val PAD = 56f
+    /** Bitmap pixels per layout unit (the tallest card, 2400 units, stays within a 4096 px texture). */
+    private const val SCALE = 1.6f
     private val CYAN = android.graphics.Color.rgb(61, 227, 242)
     private val MUTED = android.graphics.Color.rgb(143, 179, 186)
     private val WHITE = android.graphics.Color.WHITE
@@ -92,8 +94,10 @@ object HoloCardArt {
         c.notes.forEach { (k, v) -> caption(k); text(layout(v, body, inner)); gap(6f); rule(); gap(14f) }
 
         val height = (PAD + blocks.sumOf { it.first.toDouble() }.toFloat() + PAD - 14f).toInt().coerceIn(300, 2400)
-        val bmp = Bitmap.createBitmap(W, height, Bitmap.Config.ARGB_8888)
+        // Drawn at [SCALE]x so the text stays sharp when the card is seen up close or zoomed.
+        val bmp = Bitmap.createBitmap((W * SCALE).toInt(), (height * SCALE).toInt(), Bitmap.Config.ARGB_8888)
         val cv = Canvas(bmp)
+        cv.scale(SCALE, SCALE)
         frame(cv, height.toFloat())
         icon(cv)
         var y = PAD
