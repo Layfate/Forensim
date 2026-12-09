@@ -322,7 +322,7 @@ private fun EvidenceChooser(type: CaseType, picked: List<String>, onChange: (Lis
                             color = if (enabled || on) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
                         if (entry.required) {
                             Spacer(Modifier.width(6.dp))
-                            com.forensim.app.core.designsystem.AccentChip("Key item", com.forensim.app.core.designsystem.Accent.ROSE)
+                            com.forensim.app.core.designsystem.NeutralChip("Key item")
                         }
                     }
                     ev?.description?.let {

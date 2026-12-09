@@ -1,6 +1,7 @@
 package com.forensim.app.feature.admin
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -197,20 +198,22 @@ internal fun LazyListScope.auditItems(d: AdminData, filter: AuditGroup?, onFilte
     val now = OffsetDateTime.now()
     item("audit-intro") {
         Banner("Every important change is recorded here automatically: who did it, what changed and when. " +
-            "Entries can't be edited or deleted, so this is the system's tamper-proof history.", Tone.NEUTRAL, PhIcons.ShieldCheck)
+            "Entries can't be edited or deleted, so this is the system's tamper-proof history.", Tone.NEUTRAL)
         Spacer(Modifier.height(Spacing.sm))
         val week = d.audit.filter { e -> parse(e.createdAt)?.toOffsetDateTime()?.isAfter(now.minusDays(7)) == true }
         DashboardStats(
             "Today" to d.audit.count { e -> parse(e.createdAt)?.toLocalDate() == LocalDate.now(zone) }.toString(),
             "Last 7 days" to week.size.toString(),
             "People active" to week.mapNotNull { it.actorId }.distinct().size.toString(),
+            colored = false,
         )
         Spacer(Modifier.height(Spacing.md))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.xs), verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-            FilterPill("All · ${views.size}", Accent.MAROON, PhIcons.ClockCounterClockwise, filter == null) { onFilter(null) }
+            androidx.compose.material3.FilterChip(selected = filter == null, onClick = { onFilter(null) }, label = { Text("All (${views.size})") })
             AuditGroup.entries.forEach { g ->
                 val n = views.count { it.second.group == g }
-                if (n > 0) FilterPill("${g.label} · $n", g.accent, g.icon, filter == g) { onFilter(if (filter == g) null else g) }
+                if (n > 0) androidx.compose.material3.FilterChip(selected = filter == g, onClick = { onFilter(if (filter == g) null else g) },
+                    label = { Text("${g.label} ($n)") })
             }
         }
     }
@@ -229,63 +232,40 @@ internal fun LazyListScope.auditItems(d: AdminData, filter: AuditGroup?, onFilte
 }
 
 @Composable
-private fun FilterPill(text: String, accent: Accent, icon: ImageVector, on: Boolean, onClick: () -> Unit) {
-    val c = accent.colors()
-    Surface(
-        onClick = onClick, shape = CircleShape,
-        color = if (on) c.content else c.container,
-        contentColor = if (on) MaterialTheme.colorScheme.surface else c.content,
-        modifier = Modifier.semantics { selected = on },
-    ) {
-        Row(Modifier.padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
-            Text(text, style = MaterialTheme.typography.labelLarge)
-        }
-    }
-}
-
-@Composable
 private fun AuditCard(a: AuditEntry, v: AuditView) {
     var open by rememberSaveable(a.id) { mutableStateOf(false) }
     val time = parse(a.createdAt)?.format(DateTimeFormatter.ofPattern("h:mm a")) ?: ""
-    val hl = v.group.accent.colors()
+    val cs = MaterialTheme.colorScheme
     ForensimCard(
         modifier = Modifier.padding(bottom = Spacing.xs).animateContentSize(),
         onClick = if (v.details.isNotEmpty()) ({ open = !open }) else null,
-        containerColor = if (v.important) hl.card else MaterialTheme.colorScheme.surfaceContainer,
-        borderColor = if (v.important) hl.border else MaterialTheme.colorScheme.outlineVariant,
     ) {
-        Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-            AccentIconTile(v.group.icon, v.group.accent, size = 40.dp)
+        Row(verticalAlignment = Alignment.Top) {
             Column(Modifier.weight(1f)) {
+                // Category and time first, like a log line; important changes get a small dot.
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (v.important) {
+                        androidx.compose.foundation.layout.Box(Modifier.size(6.dp).background(cs.primary, CircleShape))
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(v.group.label.uppercase() + " · " + time, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                }
+                Spacer(Modifier.height(2.dp))
                 Text(v.headline, style = MaterialTheme.typography.titleSmall)
                 Spacer(Modifier.height(2.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("by ${v.actor}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f, fill = false), maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                    v.actorRole?.let {
-                        Spacer(Modifier.width(6.dp))
-                        AccentChip(it, when (it.lowercase()) { "professor" -> Accent.VIOLET; "administrator", "admin" -> Accent.AMBER; else -> Accent.SKY })
-                    }
-                }
+                Text("by ${v.actor}" + (v.actorRole?.let { " ($it)" } ?: ""), style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             }
-            Column(horizontalAlignment = Alignment.End) {
-                Text(time, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (v.details.isNotEmpty()) Icon(if (open) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                    contentDescription = if (open) "Hide details" else "Show details", tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp))
-            }
+            if (v.details.isNotEmpty()) Icon(if (open) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                contentDescription = if (open) "Hide details" else "Show details", tint = cs.onSurfaceVariant, modifier = Modifier.size(20.dp))
         }
         if (open) {
             Spacer(Modifier.height(Spacing.sm))
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            HorizontalDivider(color = cs.outlineVariant)
             Spacer(Modifier.height(Spacing.xs))
             v.details.forEach { (k, value) ->
                 Row(Modifier.padding(vertical = 2.dp)) {
-                    Text(k, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.width(110.dp))
+                    Text(k, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, modifier = Modifier.width(110.dp))
                     Text(value, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                 }
             }

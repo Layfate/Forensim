@@ -446,9 +446,7 @@ fun HomeScreen(
                         val notYet = q.window() == QuizWindow.NOT_YET_OPEN
                         ForensimCard(onClick = { openQuiz(q.id) }) {
                             Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm), verticalAlignment = Alignment.CenterVertically) {
-                                com.forensim.app.core.designsystem.AccentIconTile(com.forensim.app.core.designsystem.PhIcons.Exam,
-                                    if (open) com.forensim.app.core.designsystem.Accent.AMBER else if (notYet) com.forensim.app.core.designsystem.Accent.SKY
-                                    else com.forensim.app.core.designsystem.Accent.ROSE, size = 40.dp)
+                                com.forensim.app.core.designsystem.NeutralIconTile(com.forensim.app.core.designsystem.PhIcons.Exam, size = 40.dp)
                                 Column(Modifier.weight(1f)) {
                                     Text(q.title, style = MaterialTheme.typography.titleMedium)
                                     val minutes = q.timeLimitSeconds?.let { stringResource(R.string.min_short, it / 60) + " · " }.orEmpty()
@@ -783,7 +781,7 @@ private fun StripValue(value: String, label: String, modifier: Modifier = Modifi
 
 /** Bell in the home header, with the number of unread notifications. */
 @Composable
-private fun NotificationBell(unread: Int, onClick: () -> Unit) {
+internal fun NotificationBell(unread: Int, onClick: () -> Unit) {
     com.forensim.app.core.designsystem.IconButton(onClick = onClick,
         modifier = Modifier.semantics { contentDescription = if (unread > 0) "Notifications, $unread new" else "Notifications" }) {
         androidx.compose.material3.BadgedBox(badge = {
@@ -879,7 +877,7 @@ private fun NotificationsSheet(vm: StudentDashboardViewModel, onDismiss: () -> U
     }
 }
 
-private fun timeAgo(iso: String): String = runCatching {
+internal fun timeAgo(iso: String): String = runCatching {
     val then = java.time.OffsetDateTime.parse(iso).toInstant()
     val mins = java.time.Duration.between(then, java.time.Instant.now()).toMinutes()
     when {

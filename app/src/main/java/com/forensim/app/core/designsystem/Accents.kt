@@ -154,3 +154,19 @@ fun AccentStatTile(label: String, value: String, accent: Accent, modifier: Modif
 fun AccentBar(accent: Accent, modifier: Modifier = Modifier) {
     Box(modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)).background(accent.colors().content))
 }
+
+/** Grey icon tile for lists where colour would be noise (quizzes, admin rows). */
+@Composable
+fun NeutralIconTile(icon: ImageVector, modifier: Modifier = Modifier, size: Dp = 44.dp) {
+    IconTile(icon, modifier, size = size, container = MaterialTheme.colorScheme.surfaceContainerHighest,
+        content = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+/** Grey label chip, the quiet counterpart of [AccentChip]. */
+@Composable
+fun NeutralChip(text: String, modifier: Modifier = Modifier) {
+    Surface(modifier, shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        contentColor = MaterialTheme.colorScheme.onSurfaceVariant) {
+        Text(text, style = MaterialTheme.typography.labelMedium, maxLines = 1, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
+    }
+}

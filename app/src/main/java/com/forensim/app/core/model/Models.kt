@@ -220,6 +220,10 @@ data class AppNotification(
     @SerialName("class_id") val classId: String? = null,
     @SerialName("created_at") val createdAt: String,
     @SerialName("read_at") val readAt: String? = null,
+    /** "submission": the student who submitted, and their score. */
+    @SerialName("actor_id") val actorId: String? = null,
+    val score: Double? = null,
+    @SerialName("max_score") val maxScore: Double? = null,
 ) {
     val unread: Boolean get() = readAt == null
 }

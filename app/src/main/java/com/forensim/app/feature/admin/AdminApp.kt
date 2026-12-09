@@ -256,19 +256,19 @@ fun AdminApp(user: UserAccount) {
                                 item("people") {
                                     SectionHeader("Accounts")
                                     DashboardStats("Students" to "${stats["students"] ?: 0}",
-                                        "Professors" to "${stats["professors"] ?: 0}", "Admins" to "${stats["admins"] ?: 0}")
+                                        "Professors" to "${stats["professors"] ?: 0}", "Admins" to "${stats["admins"] ?: 0}", colored = false)
                                 }
                                 item("course-activity") {
                                     SectionHeader("Course activity")
                                     DashboardStats("Classes" to "${stats["classes"] ?: 0}",
                                         "Published modules" to "${stats["published_modules"] ?: 0}",
                                         "Quiz attempts" to "${stats["quiz_attempts"] ?: 0}",
-                                        "Simulation runs" to "${stats["simulation_attempts"] ?: 0}")
+                                        "Simulation runs" to "${stats["simulation_attempts"] ?: 0}", colored = false)
                                 }
                                 item("tutor-activity") {
                                     SectionHeader("AI tutor · last 7 days")
                                     DashboardStats("Requests" to "${stats["ai_requests_7d"] ?: 0}",
-                                        "Blocked" to "${stats["ai_blocked_7d"] ?: 0}")
+                                        "Blocked" to "${stats["ai_blocked_7d"] ?: 0}", colored = false)
                                 }
                             }
                             AdminTab.AUDIT -> auditItems(d, auditFilter?.let { f -> AuditGroup.entries.firstOrNull { it.name == f } }) { auditFilter = it?.name }
@@ -319,21 +319,8 @@ private fun UserCategoryTabs(selected: UserCategory, counts: Map<UserCategory, I
         verticalArrangement = Arrangement.spacedBy(Spacing.xs),
     ) {
         UserCategory.entries.forEach { c ->
-            val on = c == selected
-            val colors = c.accent.colors()
-            androidx.compose.material3.Surface(
-                onClick = { onSelect(c) },
-                shape = androidx.compose.foundation.shape.CircleShape,
-                color = if (on) colors.content else colors.container,
-                contentColor = if (on) MaterialTheme.colorScheme.surface else colors.content,
-                modifier = Modifier.semantics { this.selected = on },
-            ) {
-                Row(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    androidx.compose.material3.Icon(c.icon, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Text("${c.label} · ${counts[c] ?: 0}", style = MaterialTheme.typography.labelLarge)
-                }
-            }
+            androidx.compose.material3.FilterChip(selected = c == selected, onClick = { onSelect(c) },
+                label = { Text("${c.label} (${counts[c] ?: 0})") })
         }
     }
 }
@@ -341,18 +328,16 @@ private fun UserCategoryTabs(selected: UserCategory, counts: Map<UserCategory, I
 @Composable
 private fun UserCard(u: AdminUser, isMe: Boolean, onArchive: () -> Unit, onRestore: () -> Unit) {
     val archived = u.status != "active"
-    val accent = if (archived) Accent.ROSE else roleAccent(u.role)
     val role = Role.from(u.role)?.label ?: u.role
     ForensimCard {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-            val c = roleAccent(u.role).colors()
             androidx.compose.foundation.layout.Box(
-                Modifier.size(42.dp).clip(androidx.compose.foundation.shape.CircleShape).background(c.container),
+                Modifier.size(42.dp).clip(androidx.compose.foundation.shape.CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHighest),
                 contentAlignment = Alignment.Center,
             ) {
                 val initials = u.fullName.ifBlank { u.email.orEmpty() }.split(' ', '.', '@').filter { it.isNotBlank() && it.first().isLetter() }
                     .take(2).joinToString("") { it.first().uppercase() }.ifEmpty { "?" }
-                Text(initials, style = MaterialTheme.typography.titleSmall, color = c.content)
+                Text(initials, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
             }
             Column(Modifier.weight(1f)) {
                 Text(u.fullName.ifBlank { "(no name)" } + if (isMe) " (you)" else "", style = MaterialTheme.typography.titleSmall,
@@ -360,7 +345,7 @@ private fun UserCard(u: AdminUser, isMe: Boolean, onArchive: () -> Unit, onResto
                 Text(u.email ?: "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             }
-            AccentChip(if (archived) "Archived" else role, accent)
+            com.forensim.app.core.designsystem.NeutralChip(if (archived) "Archived" else role)
         }
         if (!isMe) {
             Spacer(Modifier.height(Spacing.xs))

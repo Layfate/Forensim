@@ -39,6 +39,7 @@ import com.forensim.app.core.designsystem.AccentCard
 import com.forensim.app.core.designsystem.AccentChip
 import com.forensim.app.core.designsystem.AccentIconTile
 import com.forensim.app.core.designsystem.Banner
+import com.forensim.app.core.designsystem.NeutralChip
 import com.forensim.app.core.designsystem.DashboardStats
 import com.forensim.app.core.designsystem.ForensimCard
 import com.forensim.app.core.designsystem.PhIcons
@@ -71,18 +72,16 @@ internal fun LazyListScope.courseItems(d: AdminData) {
         val professors = classes.mapNotNull { it.professorId }.toSet()
         val students = classes.flatMap { studentsIn[it.id].orEmpty() }.toSet()
         item("course-" + course.id) {
-            AccentCard(Accent.MAROON, contentPadding = androidx.compose.foundation.layout.PaddingValues(Spacing.md)) {
+            ForensimCard {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                    AccentIconTile(PhIcons.GraduationCap, Accent.MAROON, size = 48.dp)
                     Column(Modifier.weight(1f)) {
-                        Text("COURSE", style = MaterialTheme.typography.labelSmall, color = Accent.MAROON.colors().content)
+                        Text("COURSE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(course.title, style = MaterialTheme.typography.titleMedium)
                         course.institution?.let {
                             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
-                    AccentChip(if (course.state == "active") "Active" else course.state.replaceFirstChar { it.uppercase() },
-                        if (course.state == "active") Accent.EMERALD else Accent.ROSE)
+                    NeutralChip(if (course.state == "active") "Active" else course.state.replaceFirstChar { it.uppercase() })
                 }
                 if (course.description.isNotBlank()) {
                     Spacer(Modifier.height(Spacing.sm))
@@ -95,6 +94,7 @@ internal fun LazyListScope.courseItems(d: AdminData) {
                 "Classes" to classes.size.toString(),
                 "Professors" to professors.size.toString(),
                 "Students" to students.size.toString(),
+                colored = false,
             )
             SectionHeader("Subjects in this course")
         }
@@ -103,7 +103,7 @@ internal fun LazyListScope.courseItems(d: AdminData) {
         }
         items(modules, key = { "subject-" + it.id }) { m ->
             SubjectCard(
-                m, Accent.at(m.position), lessonsIn[m.id] ?: 0,
+                m, lessonsIn[m.id] ?: 0,
                 classes.filter { it.moduleId == m.id }.sortedBy { it.name.lowercase() },
                 d, studentsIn, quizzesIn,
             )
@@ -123,18 +123,18 @@ private fun HowItFits() {
     ForensimCard {
         Text("How courses are organised", style = MaterialTheme.typography.titleSmall)
         Spacer(Modifier.height(Spacing.sm))
-        Step(1, Accent.MAROON, "Course", "The whole program, for example Forensic Science for Criminology.")
-        Step(2, Accent.INDIGO, "Subject", "One forensic topic in the course, with its own lessons and built-in quizzes.")
-        Step(3, Accent.TEAL, "Class", "A section a professor opens for a subject (4A, 3A …). Students join it with its join code.")
+        Step(1, "Course", "The whole program, for example Forensic Science for Criminology.")
+        Step(2, "Subject", "One forensic topic in the course, with its own lessons and built-in quizzes.")
+        Step(3, "Class", "A section a professor opens for a subject (4A, 3A …). Students join it with its join code.")
     }
 }
 
 @Composable
-private fun Step(n: Int, accent: Accent, title: String, body: String) {
-    val c = accent.colors()
+private fun Step(n: Int, title: String, body: String) {
+    val cs = MaterialTheme.colorScheme
     Row(Modifier.padding(vertical = 4.dp), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-        Box(Modifier.size(24.dp).clip(RoundedCornerShape(8.dp)).background(c.container), contentAlignment = Alignment.Center) {
-            Text("$n", style = MaterialTheme.typography.labelMedium, color = c.content, fontWeight = FontWeight.Bold)
+        Box(Modifier.size(24.dp).clip(RoundedCornerShape(8.dp)).background(cs.surfaceContainerHighest), contentAlignment = Alignment.Center) {
+            Text("$n", style = MaterialTheme.typography.labelMedium, color = cs.onSurface, fontWeight = FontWeight.Bold)
         }
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.labelLarge)
@@ -146,7 +146,6 @@ private fun Step(n: Int, accent: Accent, title: String, body: String) {
 @Composable
 private fun SubjectCard(
     m: LearningModule,
-    accent: Accent,
     lessons: Int,
     classes: List<CourseClass>,
     d: AdminData,
@@ -157,7 +156,6 @@ private fun SubjectCard(
     val students = classes.flatMap { studentsIn[it.id].orEmpty() }.toSet().size
     ForensimCard(modifier = Modifier.animateContentSize(), onClick = { open = !open }) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-            AccentIconTile(moduleIcon(m.slug), accent, size = 44.dp)
             Column(Modifier.weight(1f)) {
                 Text(m.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(
@@ -169,7 +167,7 @@ private fun SubjectCard(
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            AccentChip(if (m.published) "Published" else "Hidden", if (m.published) Accent.EMERALD else Accent.ROSE)
+            NeutralChip(if (m.published) "Published" else "Hidden")
             Icon(if (open) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, contentDescription = if (open) "Hide classes" else "Show classes",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -197,8 +195,6 @@ private fun ClassRow(k: CourseClass, d: AdminData, students: Int, quizzes: Int) 
     val section = k.name.substringAfter(" · ", k.name)
     Column(Modifier.fillMaxWidth().padding(top = Spacing.sm)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            AccentIconTile(PhIcons.UsersThree, Accent.TEAL, size = 32.dp)
-            Spacer(Modifier.width(Spacing.sm))
             Column(Modifier.weight(1f)) {
                 Text(section, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
@@ -210,18 +206,17 @@ private fun ClassRow(k: CourseClass, d: AdminData, students: Int, quizzes: Int) 
                 )
             }
         }
-        FlowRow(Modifier.padding(start = 40.dp, top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
+        FlowRow(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            AccentChip("Code ${k.joinCode}", Accent.INDIGO)
-            AccentChip("$students student${if (students == 1) "" else "s"}", Accent.SKY)
-            AccentChip("$quizzes quiz${if (quizzes == 1) "" else "zes"}", Accent.ROSE)
-            AccentChip(
+            NeutralChip("Code ${k.joinCode}")
+            NeutralChip("$students student${if (students == 1) "" else "s"}")
+            NeutralChip("$quizzes quiz${if (quizzes == 1) "" else "zes"}")
+            NeutralChip(
                 when {
                     !k.joinOpen -> "Joining closed"
                     k.requireApproval -> "Needs approval"
                     else -> "Anyone can join"
                 },
-                if (!k.joinOpen) Accent.MAROON else if (k.requireApproval) Accent.AMBER else Accent.EMERALD,
             )
         }
     }

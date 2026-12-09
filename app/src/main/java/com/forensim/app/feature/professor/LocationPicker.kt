@@ -68,6 +68,35 @@ private val locationBlurbs = mapOf(
     "classroom" to "Rows of desks, the teacher's desk and a supply cabinet.",
 )
 
+/** Rendered picture of each room (Blender, from the same models as the 3D scene). */
+private val locationPictures = mapOf(
+    "residence" to com.forensim.app.R.drawable.location_residence,
+    "apartment" to com.forensim.app.R.drawable.location_apartment,
+    "office" to com.forensim.app.R.drawable.location_office,
+    "store" to com.forensim.app.R.drawable.location_store,
+    "warehouse" to com.forensim.app.R.drawable.location_warehouse,
+    "hotel_room" to com.forensim.app.R.drawable.location_hotel_room,
+    "kitchen" to com.forensim.app.R.drawable.location_kitchen,
+    "garage" to com.forensim.app.R.drawable.location_garage,
+    "bar" to com.forensim.app.R.drawable.location_bar,
+    "classroom" to com.forensim.app.R.drawable.location_classroom,
+)
+
+/** The room's rendered picture on a dark backdrop; a drawing from its layout if there is no picture. */
+@Composable
+internal fun LocationPicture(loc: CaseLocation, modifier: Modifier = Modifier) {
+    val res = locationPictures[loc.id]
+    if (res == null) { RoomIllustration(loc.template, modifier); return }
+    Box(modifier.background(Brush.verticalGradient(listOf(Color(0xFF151A22), Color(0xFF262D39)))), contentAlignment = Alignment.Center) {
+        androidx.compose.foundation.Image(
+            painter = androidx.compose.ui.res.painterResource(res),
+            contentDescription = "Picture of the ${loc.label.lowercase()}",
+            contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+            modifier = Modifier.fillMaxWidth().padding(4.dp),
+        )
+    }
+}
+
 internal fun CaseLocation.blurb(): String = locationBlurbs[id] ?: "Process the evidence in this room."
 
 private fun hex(c: String, fallback: Color) = runCatching { Color(android.graphics.Color.parseColor(c)) }.getOrDefault(fallback)
@@ -157,7 +186,7 @@ internal fun LocationField(location: CaseLocation, onClick: () -> Unit) {
     ) {
         Column {
             Box {
-                RoomIllustration(location.template, Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+                LocationPicture(location, Modifier.fillMaxWidth().aspectRatio(16f / 9f))
                 Surface(shape = CircleShape, color = Color.Black.copy(alpha = 0.55f), contentColor = Color.White,
                     modifier = Modifier.align(Alignment.TopEnd).padding(Spacing.sm)) {
                     Row(Modifier.padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically,
@@ -194,7 +223,7 @@ internal fun LocationPickerDialog(selected: CaseLocation, onPick: (CaseLocation)
                     verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Choose a location", style = MaterialTheme.typography.titleLarge)
-                        Text("Each picture shows the room's real layout. The yellow mark is the door students enter by.",
+                        Text("Each picture shows the room as students will see it in 3D, with its real furniture. Students enter from the front.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     TextButton(onClick = onDismiss) { Text("Close") }
@@ -224,7 +253,7 @@ private fun LocationOption(loc: CaseLocation, isSelected: Boolean, onClick: () -
     ) {
         Column {
             Box {
-                RoomIllustration(loc.template, Modifier.fillMaxWidth().height(150.dp).clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)))
+                LocationPicture(loc, Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)))
                 if (isSelected) Surface(shape = CircleShape, color = accent.content, contentColor = MaterialTheme.colorScheme.surface,
                     modifier = Modifier.align(Alignment.TopEnd).padding(Spacing.sm)) {
                     Row(Modifier.padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically,

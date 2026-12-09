@@ -14,6 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Flag
+import androidx.compose.material.icons.outlined.IosShare
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Insights
 import androidx.compose.material.icons.outlined.Settings
@@ -69,6 +70,7 @@ internal fun ProfessorProfileHub(
 ) {
     var confirmLogout by rememberSaveable { mutableStateOf(false) }
     val data = (vm.state as? Load.Ready)?.data
+    val context = androidx.compose.ui.platform.LocalContext.current
 
     ScreenScaffold(title = stringResource(R.string.title_profile)) { padding ->
         WorkspaceList(Modifier.padding(padding)) {
@@ -88,6 +90,9 @@ internal fun ProfessorProfileHub(
                     })
                     ListDivider()
                     ListRow(stringResource(R.string.ai_assistant), icon = Icons.Outlined.AutoAwesome, onClick = openAssistant)
+                    ListDivider()
+                    ListRow("Export class report (CSV)", icon = Icons.Outlined.IosShare,
+                        onClick = { data?.let { exportClassReport(context, it) } })
                     ListDivider()
                     ListRow(stringResource(R.string.reported_content), icon = Icons.Outlined.Flag, onClick = openReports)
                     ListDivider()

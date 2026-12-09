@@ -510,11 +510,11 @@ internal fun ProfessorClassDetail(
                     val open = d.isUnlocked(k, l)
                     com.forensim.app.core.designsystem.ListItemCard(
                         title = l.title,
-                        details = listOfNotNull("Lesson ${l.position}", if (l.isPdf) "PDF" else null, "${l.readingMinutes} min read",
+                        details = listOfNotNull(if (l.isPdf) "PDF" else null, "${l.readingMinutes} min read",
                             if (open) "Visible to students" else "Locked").joinToString(" · "),
                         modifier = Modifier.padding(bottom = Spacing.xs),
                         onClick = { openLesson(l.id) },
-                        leading = { com.forensim.app.core.designsystem.NumberBadge(l.position, com.forensim.app.core.designsystem.Accent.INDIGO, locked = !open) },
+                        leading = { LockBadge(open) },
                         trailing = {
                             Switch(checked = open, onCheckedChange = { vm.setLessonUnlocked(k, l, it) },
                                 modifier = Modifier.semantics { contentDescription = "Unlock ${l.title} for students" })
@@ -562,23 +562,21 @@ internal fun ProfessorClassDetail(
                     val classStudents = d.activeRoster(k).map { it.studentId }.toSet()
                     val submissions = d.quizAttempts.filter { it.quizId == q.id && it.status == "submitted" && it.studentId in classStudents }
                     val sharedWith = q.classIds.count { d.classById(it) != null }
-                    val accent = if (q.isGraded) com.forensim.app.core.designsystem.Accent.ROSE else com.forensim.app.core.designsystem.Accent.TEAL
                     com.forensim.app.core.designsystem.ListItemCard(
                         title = q.title,
                         details = "${submissions.map { it.studentId }.distinct().size} submitted · avg ${avgPct(submissions.map { it.score to it.maxScore })}",
                         modifier = Modifier.padding(bottom = Spacing.xs),
                         onClick = { openQuiz(q.id) }, onLongClick = { deletingQuiz = q }, onLongClickLabel = "Delete quiz",
-                        leading = { com.forensim.app.core.designsystem.AccentIconTile(com.forensim.app.core.designsystem.PhIcons.Exam, accent, size = 44.dp) },
+                        leading = { com.forensim.app.core.designsystem.NeutralIconTile(com.forensim.app.core.designsystem.PhIcons.Exam) },
                         trailing = {
                             Switch(checked = q.published, onCheckedChange = { vm.setQuizPublished(q, it) },
                                 modifier = Modifier.semantics { contentDescription = "Quiz open to students" })
                         },
                         tags = {
                             if (q.id == vm.highlightQuizId) com.forensim.app.core.designsystem.AccentChip("New", com.forensim.app.core.designsystem.Accent.AMBER)
-                            com.forensim.app.core.designsystem.AccentChip(listOfNotNull(if (q.isGraded) "Graded" else "Practice", q.timeLimitSeconds?.let { "${it / 60} min" }).joinToString(" · "), accent)
-                            if (sharedWith > 1) com.forensim.app.core.designsystem.AccentChip("$sharedWith classes", com.forensim.app.core.designsystem.Accent.VIOLET)
-                            com.forensim.app.core.designsystem.AccentChip(q.scheduleLine() ?: if (q.published) "Open" else "Hidden",
-                                if (q.published) com.forensim.app.core.designsystem.Accent.SKY else com.forensim.app.core.designsystem.Accent.MAROON)
+                            com.forensim.app.core.designsystem.NeutralChip(listOfNotNull(if (q.isGraded) "Graded" else "Practice", q.timeLimitSeconds?.let { "${it / 60} min" }).joinToString(" · "))
+                            if (sharedWith > 1) com.forensim.app.core.designsystem.NeutralChip("$sharedWith classes")
+                            com.forensim.app.core.designsystem.NeutralChip(q.scheduleLine() ?: if (q.published) "Open" else "Hidden")
                         },
                         highlight = if (q.id == vm.highlightQuizId) com.forensim.app.core.designsystem.Accent.AMBER else null,
                     )

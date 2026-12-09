@@ -344,7 +344,7 @@ fun FeaturePanel(
 }
 
 @Composable
-fun DashboardStats(vararg stats: Pair<String, String>) {
+fun DashboardStats(vararg stats: Pair<String, String>, colored: Boolean = true) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
         val columnLimit = if (stats.size % 3 == 0) 3 else 2
@@ -353,7 +353,10 @@ fun DashboardStats(vararg stats: Pair<String, String>) {
             stats.toList().withIndex().chunked(columns).forEach { group ->
                 Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
                     // Each tile gets the next card accent, so a row of numbers reads at a glance.
-                    group.forEach { (i, stat) -> AccentStatTile(stat.first, stat.second, Accent.at(i), Modifier.weight(1f)) }
+                    group.forEach { (i, stat) ->
+                        if (colored) AccentStatTile(stat.first, stat.second, Accent.at(i), Modifier.weight(1f))
+                        else NeutralStatTile(stat.first, stat.second, Modifier.weight(1f))
+                    }
                     repeat(columns - group.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
@@ -361,3 +364,14 @@ fun DashboardStats(vararg stats: Pair<String, String>) {
     }
 }
 
+
+/** Plain number tile (label over value), for screens that should stay calm, like Administration. */
+@Composable
+fun NeutralStatTile(label: String, value: String, modifier: Modifier = Modifier) {
+    ForensimCard(modifier = modifier) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        Spacer(Modifier.height(Spacing.xs))
+        Text(value, style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = TabularNumbers))
+    }
+}

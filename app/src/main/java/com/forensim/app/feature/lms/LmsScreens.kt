@@ -345,15 +345,15 @@ fun ModuleDetailScreen(
                                 val done = l.id in cat.completed
                                 com.forensim.app.core.designsystem.ListItemCard(
                                     title = l.title,
-                                    details = listOfNotNull("Lesson ${l.position}", if (l.isPdf) "PDF" else null, "${l.readingMinutes} min read",
+                                    details = listOfNotNull(if (l.isPdf) "PDF" else null, "${l.readingMinutes} min read",
                                         if (done) "Completed" else null).joinToString(" · "),
                                     onClick = { openLesson(l.id) },
-                                    leading = { com.forensim.app.core.designsystem.NumberBadge(l.position,
-                                        if (done) com.forensim.app.core.designsystem.Accent.EMERALD else com.forensim.app.core.designsystem.Accent.INDIGO) },
+                                    leading = {
+                                        Icon(if (done) Icons.Outlined.CheckCircle else Icons.Outlined.Circle, contentDescription = if (done) "Completed" else "Not completed",
+                                            tint = if (done) com.forensim.app.core.designsystem.ForensimTheme.colors.success else MaterialTheme.colorScheme.onSurfaceVariant)
+                                    },
                                     trailing = {
-                                        if (done) Icon(com.forensim.app.core.designsystem.PhIcons.CheckCircle, contentDescription = "Completed",
-                                            tint = com.forensim.app.core.designsystem.ForensimTheme.colors.success, modifier = Modifier.size(22.dp))
-                                        else Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = "Not completed",
+                                        Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = null,
                                             tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                                     },
                                 )
@@ -402,7 +402,6 @@ fun ModuleDetailScreen(
                                     val mine = cat.attempts.filter { it.quizId == q.id }
                                     val taken = mine.filter { it.status == "submitted" && it.score != null }.maxByOrNull { it.score!! }
                                     val inProgress = mine.any { it.status == "in_progress" }
-                                    val accent = if (q.isGraded) com.forensim.app.core.designsystem.Accent.ROSE else com.forensim.app.core.designsystem.Accent.TEAL
                                     com.forensim.app.core.designsystem.ListItemCard(
                                         title = q.title,
                                         details = if (q.isGraded) when {
@@ -411,13 +410,13 @@ fun ModuleDetailScreen(
                                             else -> q.scheduleLine() ?: "Open now"
                                         } else listOfNotNull("Instant feedback", q.scheduleLine()).joinToString(" · "),
                                         onClick = { openQuiz(q.id) },
-                                        leading = { com.forensim.app.core.designsystem.AccentIconTile(
-                                            if (q.isGraded) com.forensim.app.core.designsystem.PhIcons.Exam else com.forensim.app.core.designsystem.PhIcons.ClipboardText, accent, size = 44.dp) },
+                                        leading = { com.forensim.app.core.designsystem.NeutralIconTile(
+                                            if (q.isGraded) com.forensim.app.core.designsystem.PhIcons.Exam else com.forensim.app.core.designsystem.PhIcons.ClipboardText) },
                                         tags = {
-                                            com.forensim.app.core.designsystem.AccentChip(if (q.isGraded) "Graded" else "Practice", accent)
-                                            q.timeLimitSeconds?.let { com.forensim.app.core.designsystem.AccentChip("${it / 60} min", com.forensim.app.core.designsystem.Accent.SKY) }
-                                            if (taken != null) com.forensim.app.core.designsystem.AccentChip("Done", com.forensim.app.core.designsystem.Accent.EMERALD)
-                                            else if (inProgress) com.forensim.app.core.designsystem.AccentChip("In progress", com.forensim.app.core.designsystem.Accent.AMBER)
+                                            com.forensim.app.core.designsystem.NeutralChip(if (q.isGraded) "Graded" else "Practice")
+                                            q.timeLimitSeconds?.let { com.forensim.app.core.designsystem.NeutralChip("${it / 60} min") }
+                                            if (taken != null) com.forensim.app.core.designsystem.NeutralChip("Done")
+                                            else if (inProgress) com.forensim.app.core.designsystem.NeutralChip("In progress")
                                         },
                                         trailing = { Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = null,
                                             tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp)) },

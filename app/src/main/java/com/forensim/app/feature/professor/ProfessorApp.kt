@@ -1,5 +1,9 @@
 package com.forensim.app.feature.professor
 
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.background
+import com.forensim.app.core.designsystem.colors
+import com.forensim.app.core.designsystem.outOf
 import com.forensim.app.core.designsystem.NavMotion
 import androidx.navigation.NavDestination.Companion.hierarchy
 
@@ -192,6 +196,39 @@ class ProfessorViewModel(private val c: AppContainer) : ViewModel() {
     var toast by mutableStateOf<com.forensim.app.core.designsystem.ToastData?>(null)
     /** Quiz the toast's "View" opens. */
     var toastQuizId by mutableStateOf<String?>(null)
+    /** Students' quiz submissions in this professor's classes, newest first (bell on Home). */
+    var notifications by mutableStateOf<List<com.forensim.app.core.model.AppNotification>>(emptyList()); private set
+    val unreadNotifications: Int get() = notifications.count { it.unread }
+
+    private suspend fun refreshNotificationsNow() {
+        runCatching { c.learning.notifications(50) }.onSuccess { notifications = it }
+    }
+    fun refreshNotifications() { viewModelScope.launch { refreshNotificationsNow() } }
+
+    /** Marks notifications read on screen at once; the server catches up behind. */
+    fun markNotificationsRead(ids: Collection<Long>? = null) {
+        val now = java.time.OffsetDateTime.now().toString()
+        notifications = notifications.map { if (it.unread && (ids == null || it.id in ids)) it.copy(readAt = now) else it }
+        viewModelScope.launch { runCatching { c.learning.markNotificationsRead(ids) } }
+    }
+
+    /** Live: a submission adds or updates a row; the socket tells us at once, a slow poll covers drops. */
+    private fun watchNotifications() {
+        viewModelScope.launch {
+            refreshNotificationsNow()
+            launch {
+                while (true) {
+                    runCatching { c.learning.notificationChanges().collect { refreshNotificationsNow() } }
+                    kotlinx.coroutines.delay(5_000)
+                }
+            }
+            while (true) {
+                kotlinx.coroutines.delay(60_000)
+                refreshNotificationsNow()
+            }
+        }
+    }
+
     /** Admin announcement (system_settings.system_notice), shown on Home; null when blank. */
     var notice by mutableStateOf<String?>(null); private set
     /** The quiz just published: listed first and outlined for a moment on the class page. */
@@ -199,7 +236,7 @@ class ProfessorViewModel(private val c: AppContainer) : ViewModel() {
     var publishing by mutableStateOf(false); private set
     var publishError by mutableStateOf<String?>(null)
 
-    init { load() }
+    init { load(); watchNotifications() }
 
     fun load() {
         viewModelScope.launch {
@@ -684,6 +721,7 @@ fun ProfessorApp(user: UserAccount) {
                     openClasses = { nav.navigateTopLevel(ProfClassesRoute) },
                     openProfile = { nav.navigateTopLevel(ProfProfileRoute) },
                     openCaseBuilder = { nav.navigate(CaseBuilderRoute) },
+                    openQuiz = { nav.navigate(ProfQuizRoute(it)) },
                 )
             }
             composable<ProfClassesRoute> { ProfessorClasses(vm, openClass = { nav.navigate(ProfClassRoute(it)) }) }
@@ -797,7 +835,11 @@ private fun ProfessorHome(
     openClasses: () -> Unit,
     openProfile: () -> Unit,
     openCaseBuilder: () -> Unit,
+    openQuiz: (String) -> Unit,
 ) {
+    var showNotifications by rememberSaveable { mutableStateOf(false) }
+    if (showNotifications) ProfessorNotificationsSheet(vm, onDismiss = { showNotifications = false },
+        openQuiz = { showNotifications = false; openQuiz(it) })
     ScreenScaffold(title = "ForenSim", header = {
         val photo by com.forensim.app.ui.LocalAppContainer.current.profile.avatar.collectAsStateWithLifecycle()
         com.forensim.app.core.designsystem.HomeHeader(
@@ -806,7 +848,9 @@ private fun ProfessorHome(
             profileName = user.fullName.ifBlank { user.email },
             onProfile = openProfile,
             photo = photo,
-            actions = { ExportButton(vm) },
+            actions = {
+                com.forensim.app.feature.student.NotificationBell(vm.unreadNotifications) { showNotifications = true }
+            },
         )
     }) { inner ->
         LoadContent(vm.state, vm::load, Modifier.padding(inner)) { d, _ ->
@@ -923,29 +967,80 @@ internal fun avgPct(list: List<Pair<Double?, Double?>>): String {
     return valid.sumOf { it.first!! }.pct(valid.sumOf { it.second!! })
 }
 
+/** Shares a CSV of every student's totals across this professor's classes. */
+internal fun exportClassReport(context: android.content.Context, data: TeachingData) {
+    val csv = buildString {
+        appendLine("student,lessons_completed,graded_quiz_score,graded_quiz_max,simulation_score,simulation_max")
+        data.students.forEach { s ->
+            val q = data.quizAttempts.filter { it.studentId == s && it.status == "submitted" }
+            val sim = data.simAttempts.filter { it.studentId == s && it.status == "scored" }
+            appendLine(listOf(
+                "\"" + data.name(s).replace("\"", "\"\"") + "\"",
+                data.progress.count { it.studentId == s },
+                q.sumOf { it.score ?: 0.0 }, q.sumOf { it.maxScore ?: 0.0 },
+                sim.sumOf { it.score ?: 0.0 }, sim.sumOf { it.maxScore ?: 0.0 },
+            ).joinToString(","))
+        }
+    }
+    val send = Intent(Intent.ACTION_SEND).apply {
+        type = "text/csv"
+        putExtra(Intent.EXTRA_SUBJECT, "ForenSim class report")
+        putExtra(Intent.EXTRA_TEXT, csv)
+    }
+    context.startActivity(Intent.createChooser(send, "Export class report"))
+}
+
+/** Bottom sheet of student submissions (name, quiz, score), newest first. */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
-private fun ExportButton(vm: ProfessorViewModel) {
-    val context = LocalContext.current
-    val data = (vm.state as? Load.Ready)?.data ?: return
-    IconButton(onClick = {
-        val csv = buildString {
-            appendLine("student,lessons_completed,graded_quiz_score,graded_quiz_max,simulation_score,simulation_max")
-            data.students.forEach { s ->
-                val q = data.quizAttempts.filter { it.studentId == s && it.status == "submitted" }
-                val sim = data.simAttempts.filter { it.studentId == s && it.status == "scored" }
-                appendLine(listOf(
-                    "\"" + data.name(s).replace("\"", "\"\"") + "\"",
-                    data.progress.count { it.studentId == s },
-                    q.sumOf { it.score ?: 0.0 }, q.sumOf { it.maxScore ?: 0.0 },
-                    sim.sumOf { it.score ?: 0.0 }, sim.sumOf { it.maxScore ?: 0.0 },
-                ).joinToString(","))
+private fun ProfessorNotificationsSheet(vm: ProfessorViewModel, onDismiss: () -> Unit, openQuiz: (String) -> Unit) {
+    androidx.compose.runtime.LaunchedEffect(Unit) { vm.refreshNotifications() }
+    androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = Spacing.md).padding(bottom = Spacing.lg)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Notifications", style = MaterialTheme.typography.titleLarge)
+                    Text("Quiz submissions from your students", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (vm.unreadNotifications > 0) TextButton(onClick = { vm.markNotificationsRead() }) { Text("Mark all read") }
+            }
+            Spacer(Modifier.height(Spacing.sm))
+            if (vm.notifications.isEmpty()) {
+                Text("No submissions yet. When a student submits a quiz, it shows up here with their score.",
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = Spacing.lg))
+            }
+            androidx.compose.foundation.lazy.LazyColumn(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                items(vm.notifications, key = { it.id }) { n -> SubmissionRow(n) { vm.markNotificationsRead(listOf(n.id)); n.quizId?.let(openQuiz) } }
             }
         }
-        val send = Intent(Intent.ACTION_SEND).apply {
-            type = "text/csv"
-            putExtra(Intent.EXTRA_SUBJECT, "ForenSim class report")
-            putExtra(Intent.EXTRA_TEXT, csv)
+    }
+}
+
+@Composable
+private fun SubmissionRow(n: com.forensim.app.core.model.AppNotification, onClick: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    ForensimCard(onClick = onClick, containerColor = if (n.unread) cs.surfaceContainerHigh else cs.surfaceContainer,
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = Spacing.md, vertical = 12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+            // Unread dot, then the text; only the score carries colour.
+            androidx.compose.foundation.layout.Box(Modifier.size(8.dp).background(if (n.unread) cs.primary else androidx.compose.ui.graphics.Color.Transparent,
+                androidx.compose.foundation.shape.CircleShape))
+            Column(Modifier.weight(1f)) {
+                Text(n.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(n.body.substringAfter(" · ", n.body).let { rest -> if (n.body.startsWith("Score")) rest else n.body },
+                    style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(com.forensim.app.feature.student.timeAgo(n.createdAt), style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+            }
+            if (n.score != null && n.maxScore != null && n.maxScore > 0) {
+                val passed = n.score / n.maxScore >= PASS_MARK
+                val c = (if (passed) com.forensim.app.core.designsystem.Accent.EMERALD else com.forensim.app.core.designsystem.Accent.ROSE).colors()
+                androidx.compose.material3.Surface(shape = androidx.compose.foundation.shape.CircleShape, color = c.container, contentColor = c.content) {
+                    Text(n.score.outOf(n.maxScore), style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp))
+                }
+            }
         }
-        context.startActivity(Intent.createChooser(send, "Export class report"))
-    }) { Icon(Icons.Outlined.IosShare, contentDescription = "Export class report as CSV") }
+    }
 }
