@@ -246,28 +246,35 @@ class ProfessorViewModel(private val c: AppContainer) : ViewModel() {
 
     init { load(); watchNotifications() }
 
+    private var loadJob: kotlinx.coroutines.Job? = null
+
     fun load() {
-        viewModelScope.launch {
+        // A newer load replaces one still running, so quick actions don't stack up full reloads.
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
             // From an error page ("Try again"), show the loading state so the tap visibly does something.
             if (state is Load.Error) state = Load.Loading
             state = try { kotlinx.coroutines.coroutineScope {
-                val classes = c.staff.classes()
-                val roster = classes.associate { it.id to c.staff.enrollments(it.id) }
-                val ids = roster.values.flatten().map { it.studentId }.toSet()
+                // Requests that don't depend on the class list start straight away.
                 val courses = async { c.staff.courses() }
-                val profiles = async { c.staff.profiles(ids).associateBy { it.id } }
                 val modules = async { c.learning.modules().value }
                 val lessons = async { c.learning.lessons().value }
                 val quizzes = async { c.learning.quizzes() }
                 val qa = async { c.staff.quizAttempts() }
                 val sa = async { c.staff.simulationAttempts() }
-                val pr = async { c.staff.lessonProgress(ids) }
                 val subjects = async { runCatching { c.staff.subjects() }.getOrDefault(emptyList()) }
+                launch { notice = c.learning.systemNotice() }
+                val classes = c.staff.classes()
                 val classIds = classes.map { it.id }
                 val lu = async { c.staff.lessonUnlocks(classIds).toSet() }
                 val qu = async { c.staff.quizUnlocks(classIds).toSet() }
                 val hq = async { c.staff.hiddenQuizzes(classIds).toSet() }
-                launch { notice = c.learning.systemNotice() }
+                // Every class's roster in one request (was one request per class, one after another).
+                val all = c.staff.enrollments(classIds).groupBy { it.classId }
+                val roster = classIds.associateWith { all[it].orEmpty() }
+                val ids = roster.values.flatten().map { it.studentId }.toSet()
+                val profiles = async { c.staff.profiles(ids).associateBy { it.id } }
+                val pr = async { c.staff.lessonProgress(ids) }
                 Load.Ready(TeachingData(courses.await(), classes, roster, profiles.await(), modules.await().sortedBy { it.position },
                     lessons.await(), quizzes.await(), qa.await().filter { it.studentId in ids },
                     sa.await().filter { it.studentId in ids }, pr.await(), subjects.await(), lu.await(), qu.await(), hq.await())) }
@@ -277,9 +284,17 @@ class ProfessorViewModel(private val c: AppContainer) : ViewModel() {
         }
     }
 
+    /** Actions running now (by their success message), so a double tap doesn't send one twice. */
+    private val running = mutableSetOf<String>()
+
     private fun act(success: String, block: suspend () -> Unit) {
+        if (!running.add(success)) return
         viewModelScope.launch {
-            message = try { block(); load(); success } catch (e: ApiException) { e.message }
+            try {
+                message = try { block(); load(); success } catch (e: ApiException) { e.message }
+            } finally {
+                running.remove(success)
+            }
         }
     }
 
@@ -336,15 +351,42 @@ class ProfessorViewModel(private val c: AppContainer) : ViewModel() {
             }
         }
     }
-    fun reviewJoin(k: CourseClass, studentId: String?, approve: Boolean) = act(
-        when {
-            studentId == null && approve -> "All requests approved"
-            studentId == null -> "All requests declined"
-            approve -> "Student approved"
-            else -> "Request declined"
-        }) { c.staff.reviewJoin(k.id, studentId, approve) }
+    /** Join requests being approved or declined right now ("classId:studentId", or "classId:*" for all). */
+    val reviewing = androidx.compose.runtime.mutableStateListOf<String>()
+
+    fun reviewJoin(k: CourseClass, studentId: String?, approve: Boolean) {
+        val key = "${k.id}:${studentId ?: "*"}"
+        // One decision per request: ignore repeat taps, and single taps while "all" is running.
+        if (key in reviewing || "${k.id}:*" in reviewing) return
+        val before = (state as? Load.Ready)?.data?.roster?.get(k.id) ?: return
+        fun hit(e: Enrollment) = e.status == "pending" && (studentId == null || e.studentId == studentId)
+        val after = if (approve) before.map { if (hit(it)) it.copy(status = "active") else it } else before.filterNot(::hit)
+        if (after == before) return
+        reviewing.add(key)
+        edit { d -> d.copy(roster = d.roster + (k.id to after)) }
+        viewModelScope.launch {
+            message = try {
+                c.staff.reviewJoin(k.id, studentId, approve)
+                load() // quiet refresh in the background; the list already shows the result
+                when {
+                    studentId == null && approve -> "All requests approved"
+                    studentId == null -> "All requests declined"
+                    approve -> "${(state as? Load.Ready)?.data?.name(studentId) ?: "Student"} approved"
+                    else -> "Request declined"
+                }
+            } catch (e: ApiException) {
+                // Put the requests back as they were (keeping anything else that changed since).
+                edit { d -> d.copy(roster = d.roster + (k.id to before)) }
+                if (e.isNetwork) "Not saved: you're offline. The request is still waiting." else e.message
+            } finally {
+                reviewing.remove(key)
+            }
+        }
+    }
     fun removeStudent(k: CourseClass, studentId: String) {
         val name = (state as? Load.Ready)?.data?.name(studentId) ?: "Student"
+        val key = "remove:${k.id}:$studentId"
+        if (!running.add(key)) return
         viewModelScope.launch {
             message = try {
                 c.staff.removeStudent(k.id, studentId)
@@ -355,6 +397,8 @@ class ProfessorViewModel(private val c: AppContainer) : ViewModel() {
                 null
             } catch (e: ApiException) {
                 if (e.code == "PGRST202" || e.status == 404) "Removing students needs a server update first." else e.message
+            } finally {
+                running.remove(key)
             }
         }
     }
@@ -573,7 +617,6 @@ class ProfessorViewModel(private val c: AppContainer) : ViewModel() {
     /** Questions drafted on the AI page, waiting to be added to the quiz on Create quiz. */
     var aiDraft by mutableStateOf<com.forensim.app.core.data.GeneratedQuiz?>(null)
 
-    /** Drafts questions with AI from a topic and/or extracted PDF text; [onResult] fills the editor. */
     /** Reports an AI quiz draft (Google Play AI-Generated Content policy); [onDone] gets a message to show. */
     fun reportAiDraft(reason: String, details: String, excerpt: String, onDone: (String) -> Unit) {
         viewModelScope.launch {
@@ -586,14 +629,14 @@ class ProfessorViewModel(private val c: AppContainer) : ViewModel() {
         }
     }
 
-    fun generateQuiz(topic: String?, sourceText: String?, count: Int, difficulty: String,
-                     types: String, fillCount: Int?,
+    /** Drafts questions with AI from a topic and/or extracted PDF text; [onResult] fills the editor. */
+    fun generateQuiz(topic: String?, sourceText: String?, mix: com.forensim.app.core.data.QuestionMix, difficulty: String,
                      onResult: (com.forensim.app.core.data.GeneratedQuiz) -> Unit) {
         if (generating) return
         generating = true; generateError = null
         viewModelScope.launch {
             try {
-                val draft = c.staff.generateQuizDraft(topic, sourceText, count, difficulty, types, fillCount)
+                val draft = c.staff.generateQuizDraft(topic, sourceText, mix, difficulty)
                 if (draft.questions.isEmpty()) generateError = "The AI didn't return any usable questions. Try again."
                 else onResult(draft)
             } catch (e: ApiException) {

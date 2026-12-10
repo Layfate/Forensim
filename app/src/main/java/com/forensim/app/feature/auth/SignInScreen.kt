@@ -18,6 +18,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -51,6 +52,14 @@ class SignInViewModel(private val c: AppContainer) : ViewModel() {
     var info by mutableStateOf<String?>(null); private set
     private var providers: Set<String>? = null
 
+    /** Wrong passwords in a row for [failedEmail]; resets on success or when another e-mail is used. */
+    var failedAttempts by mutableIntStateOf(0); private set
+    private var failedEmail = ""
+    /** Set when the wrong password has been entered [RESET_PROMPT_AFTER] times: offers a reset link. */
+    var offerReset by mutableStateOf<String?>(null); private set
+
+    fun dismissResetOffer() { offerReset = null }
+
     init { viewModelScope.launch { providers = c.auth.enabledProviders() } }
 
     fun clearMessages() { error = null; info = null; c.auth.clearOAuthError() }
@@ -73,10 +82,20 @@ class SignInViewModel(private val c: AppContainer) : ViewModel() {
                     if (!c.auth.signUp(email, password, name)) info = "Check your inbox to confirm your e-mail, then sign in."
                 } else {
                     c.auth.signIn(email, password)
+                    failedAttempts = 0
                 }
             } catch (e: Exception) {
                 if (createAccount) markNew(false)
                 error = e.message ?: "Sign-in failed."
+                // Only a wrong password counts (not being offline or a server problem).
+                if (!createAccount && e is com.forensim.app.core.network.ApiException && e.status == 400 &&
+                    e.message.contains("Incorrect e-mail or password", ignoreCase = true)) {
+                    val key = email.trim().lowercase()
+                    if (key != failedEmail) { failedEmail = key; failedAttempts = 0 }
+                    failedAttempts++
+                    // Ask at the 5th wrong password, then again every 5 more.
+                    if (failedAttempts % RESET_PROMPT_AFTER == 0) offerReset = email.trim()
+                }
             } finally {
                 busy = false
             }
@@ -114,6 +133,7 @@ class SignInViewModel(private val c: AppContainer) : ViewModel() {
         viewModelScope.launch {
             try {
                 c.auth.requestPasswordReset(email)
+                failedAttempts = 0
                 info = "A reset link is on its way to $email if that account exists. Open the newest e-mail and tap its link on this phone."
                 onDone()
             } catch (e: Exception) {
@@ -129,6 +149,8 @@ class SignInViewModel(private val c: AppContainer) : ViewModel() {
     }
 
     companion object {
+        /** Wrong passwords in a row before the app offers to reset the password. */
+        const val RESET_PROMPT_AFTER = 5
         private val EMAIL = Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")
     }
 }
@@ -239,6 +261,21 @@ fun SignInScreen() {
             enabled = !busy,
             onGoogle = { vm.social("google", "Google", openTab) },
             onFacebook = { vm.social("facebook", "Facebook", openTab) },
+        )
+    }
+
+    // After 5 wrong passwords: "Forgot your password?" with a one-tap reset link to that e-mail.
+    vm.offerReset?.let { target ->
+        AlertDialog(
+            onDismissRequest = vm::dismissResetOffer,
+            title = { Text(stringResource(R.string.wrong_password_title)) },
+            text = { Text(stringResource(R.string.wrong_password_body, vm.failedAttempts, target)) },
+            confirmButton = {
+                TextButton(onClick = { vm.resetPassword(target) { vm.dismissResetOffer() } }, enabled = !vm.resetBusy) {
+                    Text(stringResource(R.string.wrong_password_reset) + if (vm.resetBusy) "\u2026" else "")
+                }
+            },
+            dismissButton = { TextButton(onClick = vm::dismissResetOffer, enabled = !vm.resetBusy) { Text(stringResource(R.string.not_now)) } },
         )
     }
 

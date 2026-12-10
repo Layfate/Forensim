@@ -125,9 +125,22 @@ class SupabaseClient(
     }
 
     /** When the signed-in account was created (GET /auth/v1/user), as an ISO timestamp. */
-    suspend fun currentUserCreatedAt(): String? {
+    suspend fun currentUserCreatedAt(): String? = currentUserInfo().first
+
+    /** GET /auth/v1/user: (created_at, whether user_metadata.onboarded is true). */
+    suspend fun currentUserInfo(): Pair<String?, Boolean> {
         val req = Request.Builder().url("$baseUrl/auth/v1/user").get().build()
-        return execute(req, authed = true).jsonObject["created_at"]?.jsonPrimitive?.contentOrNull
+        val user = execute(req, authed = true).jsonObject
+        val onboarded = user["user_metadata"]?.let { runCatching { it.jsonObject["onboarded"]?.jsonPrimitive?.contentOrNull == "true" }.getOrNull() } ?: false
+        return user["created_at"]?.jsonPrimitive?.contentOrNull to onboarded
+    }
+
+    /** Records on the account (user_metadata.onboarded) that first-run setup is finished. */
+    suspend fun markOnboarded() {
+        val req = Request.Builder().url("$baseUrl/auth/v1/user")
+            .put(json.encodeToString(JsonObject.serializer(), buildJsonObject { put("data", buildJsonObject { put("onboarded", true) }) }).toRequestBody(jsonType))
+            .build()
+        execute(req, authed = true)
     }
 
     /** Which OAuth providers are enabled for this project (GET /auth/v1/settings). */

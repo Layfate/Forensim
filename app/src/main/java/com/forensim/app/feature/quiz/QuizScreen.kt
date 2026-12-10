@@ -90,13 +90,23 @@ import com.forensim.app.core.model.SubmitResult
 import com.forensim.app.core.network.ApiException
 import com.forensim.app.ui.appViewModel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import java.time.Instant
 
 sealed interface QuizStage {
     data object Loading : QuizStage
     data class Failed(val message: String) : QuizStage
-    data class Practice(val quiz: Quiz, val questions: List<Question>) : QuizStage
+    /**
+     * Practice run. [mistakesOnly]: a re-run of the questions the student got wrong. [answerKey]:
+     * set when re-running a graded quiz's mistakes, so answers are checked on the device against
+     * the released review instead of on the server.
+     */
+    data class Practice(
+        val quiz: Quiz, val questions: List<Question>,
+        val mistakesOnly: Boolean = false, val answerKey: Map<String, ReviewItem>? = null,
+    ) : QuizStage
     /** A practice quiz outside the professor's open/close window. */
     data class NotOpen(val quiz: Quiz) : QuizStage
     /** Graded quiz landing page. One attempt per student: [open] can be resumed, [taken] is final. */
@@ -114,6 +124,13 @@ class QuizViewModel(private val c: AppContainer, private val quizId: String) : V
     /** Typed answers not yet saved to the server (saved after a short pause, and before submitting). */
     private val unsavedText = mutableSetOf<String>()
     private val textSaves = mutableMapOf<String, kotlinx.coroutines.Job>()
+    /**
+     * Choice saves go to the server one at a time and always send the newest choice, so quick taps
+     * can't arrive out of order and leave the server with an older answer than the one on screen.
+     */
+    private val choiceLock = kotlinx.coroutines.sync.Mutex()
+    /** The option the server has for each question (its last successful save). */
+    private val savedChoice = mutableMapOf<String, String>()
     var index by mutableIntStateOf(0)
     var busy by mutableStateOf(false); private set
     var error by mutableStateOf<String?>(null)
@@ -124,6 +141,7 @@ class QuizViewModel(private val c: AppContainer, private val quizId: String) : V
     init { load() }
 
     fun load() {
+        resetPractice()
         stage = QuizStage.Loading
         viewModelScope.launch {
             stage = try {
@@ -143,6 +161,16 @@ class QuizViewModel(private val c: AppContainer, private val quizId: String) : V
     }
 
     fun checkPractice(q: Question) {
+        (stage as? QuizStage.Practice)?.answerKey?.get(q.id)?.let { r ->
+            val correct = if (q.isFillBlank) {
+                val typed = normAnswer(textAnswers[q.id].orEmpty()).ifEmpty { return }
+                r.correctText.orEmpty().split(" / ").any { normAnswer(it) == typed }
+            } else {
+                (answers[q.id] ?: return) == r.correctOptionId
+            }
+            feedback[q.id] = PracticeFeedback(correct, r.correctOptionId, r.correctText, r.explanation)
+            return
+        }
         busy = true
         viewModelScope.launch {
             try {
@@ -159,15 +187,47 @@ class QuizViewModel(private val c: AppContainer, private val quizId: String) : V
         }
     }
 
+    private fun resetPractice() {
+        feedback.clear(); answers.clear(); textAnswers.clear(); index = 0
+    }
+
+    /** Practice quiz: run again with only the questions answered wrong. */
+    fun retryPracticeMistakes(s: QuizStage.Practice) {
+        val wrong = s.questions.filter { feedback[it.id]?.correct == false }
+        if (wrong.isEmpty()) return
+        resetPractice()
+        stage = s.copy(questions = wrong, mistakesOnly = true)
+    }
+
+    /** Graded quiz with a released review: practise the questions answered wrong (not graded). */
+    fun practiseGradedMistakes(s: QuizStage.Result) {
+        val review = s.review ?: return
+        val wrong = review.filter { !it.right }.associateBy { it.questionId }
+        val questions = s.questions.filter { it.id in wrong }
+        if (questions.isEmpty()) return
+        resetPractice()
+        stage = QuizStage.Practice(s.quiz, questions, mistakesOnly = true, answerKey = wrong)
+    }
+
+    /** Counts one time the student left the app during the open graded attempt. */
+    fun recordLeave() {
+        val s = stage as? QuizStage.Attempt ?: return
+        c.appScope.launch { c.learning.recordQuizLeave(s.attempt.id) }
+    }
+
     fun startOrResume(quiz: Quiz) {
+        if (busy) return
         busy = true
         viewModelScope.launch {
             try {
-                val attempt = c.learning.createAttempt(quiz.id)
-                val questions = c.learning.questions(quiz.id)
-                answers.clear(); textAnswers.clear(); unsavedText.clear()
+                // The questions don't depend on the attempt: fetch both at once.
+                val (attempt, questions) = kotlinx.coroutines.coroutineScope {
+                    val questions = async { c.learning.questions(quiz.id) }
+                    c.learning.createAttempt(quiz.id) to questions.await()
+                }
+                answers.clear(); textAnswers.clear(); unsavedText.clear(); savedChoice.clear()
                 c.learning.responses(attempt.id).forEach { r ->
-                    r.optionId?.let { answers[r.questionId] = it }
+                    r.optionId?.let { answers[r.questionId] = it; savedChoice[r.questionId] = it }
                     r.textAnswer?.let { textAnswers[r.questionId] = it }
                 }
                 index = 0
@@ -181,14 +241,22 @@ class QuizViewModel(private val c: AppContainer, private val quizId: String) : V
     }
 
     fun choose(attemptId: String, questionId: String, optionId: String) {
-        val previous = answers[questionId]
-        answers[questionId] = optionId
+        if (answers[questionId] == optionId) return
+        answers[questionId] = optionId // shown at once
         viewModelScope.launch {
-            try {
-                c.learning.saveResponse(attemptId, questionId, optionId)
-            } catch (e: ApiException) {
-                if (previous == null) answers.remove(questionId) else answers[questionId] = previous
-                error = "Answer not saved: ${e.message}"
+            choiceLock.withLock {
+                val wanted = answers[questionId] ?: return@withLock
+                if (savedChoice[questionId] == wanted) return@withLock // a later tap already saved it
+                try {
+                    c.learning.saveResponse(attemptId, questionId, wanted)
+                    savedChoice[questionId] = wanted
+                } catch (e: ApiException) {
+                    // Show what the server really has, unless the student has already picked again.
+                    if (answers[questionId] == wanted) {
+                        savedChoice[questionId]?.let { answers[questionId] = it } ?: answers.remove(questionId)
+                    }
+                    error = "Answer not saved: ${e.message}"
+                }
             }
         }
     }
@@ -253,6 +321,7 @@ class QuizViewModel(private val c: AppContainer, private val quizId: String) : V
         busy = true
         viewModelScope.launch {
             try {
+                choiceLock.withLock { } // wait for any choice still being saved
                 flushText(s.attempt.id)
                 val result = c.learning.submitAttempt(s.attempt.id)
                 val review = if (result.reviewAvailable) runCatching { c.learning.review(s.attempt.id) }.getOrNull() else null
@@ -293,7 +362,7 @@ fun QuizScreen(quizId: String, onBack: () -> Unit) {
                 is QuizStage.NotOpen -> NotOpenContent(s.quiz, onBack, onReload = vm::load)
                 is QuizStage.Intro -> IntroContent(vm, s)
                 is QuizStage.Attempt -> AttemptContent(vm, s)
-                is QuizStage.Result -> ResultContent(s, onBack)
+                is QuizStage.Result -> ResultContent(s, onBack, onPractiseMistakes = { vm.practiseGradedMistakes(s) })
             }
         }
     }
@@ -371,8 +440,15 @@ private fun PracticeContent(vm: QuizViewModel, s: QuizStage.Practice, onDone: ()
     val finished = vm.feedback.size == s.questions.size
     var showSummary by rememberSaveable(s.quiz.id) { mutableStateOf(false) }
     if (finished && showSummary) {
+        val wrong = vm.feedback.values.count { !it.correct }
         PracticeSummary(s, vm.feedback.values.count { it.correct },
-            onRetry = { vm.feedback.clear(); vm.answers.clear(); vm.textAnswers.clear(); vm.index = 0; showSummary = false }, onDone = onDone)
+            onRetry = {
+                // A mistakes run from a graded quiz has nothing else to retry; from a practice quiz, start the full set.
+                if (s.mistakesOnly && s.answerKey == null) vm.load()
+                else { vm.feedback.clear(); vm.answers.clear(); vm.textAnswers.clear(); vm.index = 0; showSummary = false }
+            },
+            onRetryMistakes = if (wrong > 0 && s.answerKey == null) ({ showSummary = false; vm.retryPracticeMistakes(s) }) else null,
+            wrong = wrong, onDone = onDone)
         return
     }
     val scroll = rememberScrollState()
@@ -381,7 +457,7 @@ private fun PracticeContent(vm: QuizViewModel, s: QuizStage.Practice, onDone: ()
         ReadableColumn {
             // Fills up to this question once it is answered, so choosing an answer slides the bar right.
             val hasAnswer = if (q.isFillBlank) !vm.textAnswers[q.id].isNullOrBlank() else vm.answers[q.id] != null
-            ProgressRow("Practice quiz", (i + if (hasAnswer) 1f else 0f) / s.questions.size, "${i + 1} of ${s.questions.size}")
+            ProgressRow(if (s.mistakesOnly) "Your mistakes" else "Practice quiz", (i + if (hasAnswer) 1f else 0f) / s.questions.size, "${i + 1} of ${s.questions.size}")
             Spacer(Modifier.height(Spacing.md))
             PageIntro(q.prompt, category = questionTypeLabel(q, s.questions))
             if (q.isFillBlank) {
@@ -449,7 +525,7 @@ private fun IntroContent(vm: QuizViewModel, s: QuizStage.Intro) {
             }
             Spacer(Modifier.height(Spacing.md))
             if (s.taken == null) {
-                Banner("The AI tutor and hints are locked while the quiz is open. Answers save automatically and are graded on the server when you submit. You can only submit once.",
+                Banner("The AI tutor and hints are locked while the quiz is open. Answers save automatically and are graded on the server when you submit. You can only submit once. Leaving the app during the quiz is recorded and your professor can see it.",
                     Tone.ATTENTION, Icons.Outlined.Lock)
                 Spacer(Modifier.height(Spacing.lg))
             }
@@ -527,6 +603,18 @@ private fun FillBlankInput(value: String, enabled: Boolean, result: Boolean? = n
 @Composable
 private fun AttemptContent(vm: QuizViewModel, s: QuizStage.Attempt) {
     var confirm by remember { mutableStateOf(false) }
+    // Leaving the app (home, recents, another app) while the quiz is open is counted for the
+    // professor. Turning the screen off is not counted.
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(owner, s.attempt.id) {
+        val power = context.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP && power.isInteractive) vm.recordLeave()
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose { owner.lifecycle.removeObserver(observer) }
+    }
     val deadline = remember(s.attempt.id) { s.attempt.deadlineAt?.let { runCatching { Instant.parse(it) }.getOrNull() ?: runCatching { java.time.OffsetDateTime.parse(it).toInstant() }.getOrNull() } }
     var remaining by remember { mutableLongStateOf(deadline?.let { it.epochSecond - Instant.now().epochSecond } ?: -1) }
     LaunchedEffect(deadline) {
@@ -605,7 +693,7 @@ private fun AttemptContent(vm: QuizViewModel, s: QuizStage.Attempt) {
 }
 
 @Composable
-private fun ResultContent(s: QuizStage.Result, onBack: () -> Unit) {
+private fun ResultContent(s: QuizStage.Result, onBack: () -> Unit, onPractiseMistakes: () -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(Spacing.md)) {
         ReadableColumn {
             val fraction = s.result.score?.let { sc -> s.result.maxScore?.takeIf { it > 0 }?.let { sc / it } } ?: 0.0
@@ -653,18 +741,29 @@ private fun ResultContent(s: QuizStage.Result, onBack: () -> Unit) {
                 }
             }
             Spacer(Modifier.height(Spacing.lg))
+            val mistakes = s.review?.count { r -> !r.right && s.questions.any { it.id == r.questionId } } ?: 0
+            if (mistakes > 0) {
+                OutlinedButton(onClick = onPractiseMistakes, shape = androidx.compose.foundation.shape.CircleShape,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Practise my mistakes ($mistakes)") }
+                Text("Not graded. Your score above stays the same.", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = Spacing.xs, bottom = Spacing.sm))
+            }
             PrimaryButton("Back to module", onClick = onBack, modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(Spacing.md))
         }
     }
 }
 
+/** Same matching as the server's norm_answer: trimmed, spaces collapsed, lower case. */
+private fun normAnswer(text: String) = text.trim().replace(Regex("\\s+"), " ").lowercase()
+
 /** Results at or above this fraction get the success animation. Not a pass mark; quizzes have none. */
 private const val CELEBRATE_AT = 0.75
 
 /** Shown when a practice quiz is finished: same celebration as graded results, but marked ungraded. */
 @Composable
-private fun PracticeSummary(s: QuizStage.Practice, correct: Int, onRetry: () -> Unit, onDone: () -> Unit) {
+private fun PracticeSummary(s: QuizStage.Practice, correct: Int, onRetry: () -> Unit, onDone: () -> Unit,
+                            onRetryMistakes: (() -> Unit)? = null, wrong: Int = 0) {
     val total = s.questions.size
     val celebrate = total > 0 && correct.toDouble() / total >= CELEBRATE_AT
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(Spacing.md)) {
@@ -681,9 +780,16 @@ private fun PracticeSummary(s: QuizStage.Practice, correct: Int, onRetry: () -> 
             )
             Spacer(Modifier.height(Spacing.lg))
             PrimaryButton("Done", onClick = onDone, modifier = Modifier.fillMaxWidth())
-            Spacer(Modifier.height(Spacing.sm))
-            OutlinedButton(onClick = onRetry, shape = androidx.compose.foundation.shape.CircleShape,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Practice again") }
+            if (onRetryMistakes != null) {
+                Spacer(Modifier.height(Spacing.sm))
+                OutlinedButton(onClick = onRetryMistakes, shape = androidx.compose.foundation.shape.CircleShape,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Practise my mistakes ($wrong)") }
+            }
+            if (!(s.mistakesOnly && s.answerKey != null)) {
+                Spacer(Modifier.height(Spacing.sm))
+                OutlinedButton(onClick = onRetry, shape = androidx.compose.foundation.shape.CircleShape,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text(if (s.mistakesOnly) "Practise all questions" else "Practice again") }
+            }
             Spacer(Modifier.height(Spacing.md))
         }
     }
@@ -691,17 +797,18 @@ private fun PracticeSummary(s: QuizStage.Practice, correct: Int, onRetry: () -> 
 
 
 /**
- * Small label above a question. In a hybrid quiz every question says its type (and part), so
- * students see when the quiz moves from multiple choice to fill in the blank.
+ * Small label above a question. In a quiz with more than one kind of question, every question
+ * says its type, and when the kinds are grouped (multiple choice, then true or false, then fill
+ * in the blank) also its part, so students see when the quiz moves on.
  */
-private fun questionTypeLabel(q: com.forensim.app.core.model.Question, all: List<com.forensim.app.core.model.Question>): String? {
-    val hybrid = all.any { it.isFillBlank } && all.any { !it.isFillBlank }
-    // "Part I / II" only when the professor grouped the quiz (all multiple choice first).
-    val grouped = all.indexOfLast { !it.isFillBlank } < all.indexOfFirst { it.isFillBlank }
-    return when {
-        !hybrid -> if (q.isFillBlank) "Fill in the blank" else null
-        !grouped -> if (q.isFillBlank) "Fill in the blank" else "Multiple choice"
-        q.isFillBlank -> "Part II · Fill in the blank"
-        else -> "Part I · Multiple choice"
-    }
+internal fun questionTypeLabel(q: com.forensim.app.core.model.Question, all: List<com.forensim.app.core.model.Question>): String? {
+    fun order(k: com.forensim.app.core.model.Question) = when { k.isTrueFalse -> 1; k.isFillBlank -> 2; else -> 0 }
+    fun name(k: Int) = when (k) { 1 -> "True or false"; 2 -> "Fill in the blank"; else -> "Multiple choice" }
+    val kinds = all.map(::order).distinct()
+    val mine = order(q)
+    if (kinds.size < 2) return if (mine == 0) null else name(mine)
+    val grouped = all.map(::order).zipWithNext().all { (a, b) -> a <= b }
+    if (!grouped) return name(mine)
+    val part = listOf("I", "II", "III")[kinds.sorted().indexOf(mine)]
+    return "Part $part · ${name(mine)}"
 }

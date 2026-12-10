@@ -37,6 +37,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import com.forensim.app.core.designsystem.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -156,6 +157,7 @@ class CatalogViewModel(private val c: AppContainer) : ViewModel() {
     var joinError by mutableStateOf<String?>(null); private set
 
     fun join(code: String, onJoined: () -> Unit = {}) {
+        if (joinBusy) return
         joinError = null
         if (code.isBlank()) { joinError = "Enter the code from your professor."; return }
         joinBusy = true
@@ -178,7 +180,7 @@ class CatalogViewModel(private val c: AppContainer) : ViewModel() {
      * Ticks the lesson at once (the button turns to "Completed" on tap), then saves it. If saving
      * fails the tick is taken back and the reason is shown. No full reload is needed afterwards.
      */
-    fun markComplete(lessonId: String) {
+    fun markComplete(lessonId: String, onSaved: () -> Unit = {}) {
         val ready = state as? Load.Ready ?: return
         if (marking || lessonId in ready.data.completed) return
         marking = true
@@ -189,7 +191,10 @@ class CatalogViewModel(private val c: AppContainer) : ViewModel() {
         viewModelScope.launch {
             try {
                 c.learning.markLessonComplete(lessonId)
-                message = "Lesson marked complete."
+                // Going back right away: the tick on the lesson list is the confirmation, and a
+                // leftover "marked complete" banner would linger on the other screens.
+                message = null
+                onSaved()
             } catch (e: ApiException) {
                 markedHere = markedHere - lessonId
                 (state as? Load.Ready)?.let { setCompleted(it.data.completed - lessonId) }
@@ -360,6 +365,29 @@ fun ModuleDetailScreen(
                             }
                         }
 
+                        // Certificate once every lesson is unlocked and done and every graded quiz is
+                        // submitted. Needs fresh data: offline, quizzes and attempts aren't loaded.
+                        val authState by com.forensim.app.ui.LocalAppContainer.current.auth.state.collectAsState()
+                        val gradedQuizzes = quizzes.filter { it.isGraded }
+                        val gradedLatest = gradedQuizzes.mapNotNull { q ->
+                            cat.attempts.filter { it.quizId == q.id && it.status == "submitted" }.maxByOrNull { it.submittedAt.orEmpty() }
+                        }
+                        val subjectLessons = cat.lessons.filter { it.moduleId == m.id }
+                        if (!fromCache && myClass != null && myClass.totalLessons > 0 && visibleCount >= myClass.totalLessons &&
+                            subjectLessons.all { it.id in cat.completed } && gradedLatest.size == gradedQuizzes.size) {
+                            val scored = gradedLatest.filter { it.score != null && (it.maxScore ?: 0.0) > 0 }
+                            val average = if (scored.isEmpty()) null
+                                else "${(scored.sumOf { it.score!! } / scored.sumOf { it.maxScore!! } * 100).toInt()}%"
+                            Spacer(Modifier.height(Spacing.md))
+                            CertificateCard(CertificateInfo(
+                                student = (authState as? com.forensim.app.core.data.AuthState.SignedIn)?.user?.fullName.orEmpty().ifBlank { "Student" },
+                                subject = m.title, moduleNumber = m.position,
+                                className = myClass.name.substringAfter(" · ", myClass.name),
+                                professor = myClass.professorName,
+                                lessons = subjectLessons.size, gradedQuizzes = gradedQuizzes.size, quizAverage = average,
+                            ))
+                        }
+
                         val locked = (sub?.totalLessons ?: 0) - visibleCount
                         if (visibleCount > 0 && locked > 0) {
                             Spacer(Modifier.height(Spacing.sm))
@@ -445,6 +473,12 @@ fun ModuleDetailScreen(
 @Composable
 fun LessonScreen(lessonId: String, onBack: () -> Unit, openTutor: (String) -> Unit) {
     val vm = appViewModel(key = "catalog") { CatalogViewModel(it) }
+    // After "Mark complete" saves, return to the lesson list, but only if the student is still on
+    // this lesson (pressing Back during the save must not pop a second screen).
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    val backAfterSave = {
+        if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) onBack()
+    }
     ScreenScaffold(title = "Lesson", onBack = onBack) { padding ->
         LoadContent(vm.state, vm::load, Modifier.padding(padding)) { cat, fromCache ->
             val lesson = cat.lessons.firstOrNull { it.id == lessonId }
@@ -455,7 +489,7 @@ fun LessonScreen(lessonId: String, onBack: () -> Unit, openTutor: (String) -> Un
             val module = cat.modules.firstOrNull { it.id == lesson.moduleId }
             val done = lesson.id in cat.completed
             if (lesson.pdfPath != null) {
-                PdfLesson(lesson, module, done, fromCache, vm, Modifier.padding(padding), openTutor)
+                PdfLesson(lesson, module, done, fromCache, vm, Modifier.padding(padding), openTutor, backAfterSave)
                 return@LoadContent
             }
             Box(Modifier.fillMaxSize().padding(padding)) {
@@ -507,7 +541,8 @@ fun LessonScreen(lessonId: String, onBack: () -> Unit, openTutor: (String) -> Un
                             }
                             PrimaryButton(
                                 text = if (done) "Completed" else "Mark complete",
-                                onClick = { vm.markComplete(lesson.id) },
+                                onClick = { vm.markComplete(lesson.id, onSaved = backAfterSave) },
+                                loading = vm.marking,
                                 enabled = !done && !fromCache,
                                 modifier = Modifier.weight(1f),
                             )
@@ -530,6 +565,7 @@ private fun PdfLesson(
     vm: CatalogViewModel,
     modifier: Modifier,
     openTutor: (String) -> Unit,
+    backAfterSave: () -> Unit,
 ) {
     val container = com.forensim.app.ui.LocalAppContainer.current
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -565,7 +601,8 @@ private fun PdfLesson(
                                     }
                                     PrimaryButton(
                                         text = if (done) "Completed" else "Mark complete",
-                                        onClick = { vm.markComplete(lesson.id) },
+                                        onClick = { vm.markComplete(lesson.id, onSaved = backAfterSave) },
+                                        loading = vm.marking,
                                         enabled = !done && !fromCache,
                                         modifier = Modifier.weight(1f),
                                     )

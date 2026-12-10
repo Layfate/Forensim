@@ -115,6 +115,15 @@ class AuthRepository(
         client.currentUserCreatedAt()?.let { java.time.OffsetDateTime.parse(it).toInstant() }
     }.getOrNull()
 
+    /** (created_at, onboarded) for the signed-in account, or null if it can't be read right now. */
+    suspend fun onboardingInfo(): Pair<java.time.Instant?, Boolean>? = runCatching {
+        val (created, onboarded) = client.currentUserInfo()
+        created?.let { java.time.OffsetDateTime.parse(it).toInstant() } to onboarded
+    }.getOrNull()
+
+    /** Marks first-run setup as finished on the account, so it never shows again on any device. */
+    suspend fun markOnboarded() { runCatching { client.markOnboarded() } }
+
     /** Error from a social sign-in redirect, shown on the sign-in screen. */
     private val _oauthError = MutableStateFlow<String?>(null)
     val oauthError: StateFlow<String?> = _oauthError.asStateFlow()
@@ -451,6 +460,11 @@ class LearningRepository(private val client: SupabaseClient, private val cache: 
     suspend fun submitAttempt(attemptId: String): SubmitResult =
         client.rpc("submit_quiz_attempt", buildJsonObject { put("p_attempt_id", attemptId) }, SubmitResult.serializer())
 
+    /** Counts one time the student left the app during a graded attempt. Best effort: never throws. */
+    suspend fun recordQuizLeave(attemptId: String) {
+        runCatching { client.rpcRaw("record_quiz_leave", buildJsonObject { put("p_attempt_id", attemptId) }) }
+    }
+
     suspend fun review(attemptId: String): List<ReviewItem> =
         client.rpc("get_attempt_review", buildJsonObject { put("p_attempt_id", attemptId) }, ListSerializer(ReviewItem.serializer()))
 
@@ -743,6 +757,13 @@ class StaffRepository(private val client: SupabaseClient) {
     suspend fun enrollments(classId: String): List<Enrollment> =
         client.select("enrollments?select=*&class_id=eq.$classId&order=enrolled_at", ListSerializer(Enrollment.serializer()))
 
+    /** The rosters of several classes in one request. */
+    suspend fun enrollments(classIds: Collection<String>): List<Enrollment> {
+        if (classIds.isEmpty()) return emptyList()
+        return client.select("enrollments?select=*&class_id=in.(${classIds.joinToString(",")})&order=enrolled_at",
+            ListSerializer(Enrollment.serializer()))
+    }
+
     suspend fun profiles(ids: Collection<String>): List<Profile> {
         if (ids.isEmpty()) return emptyList()
         return client.select("profiles?select=*&id=in.(${ids.joinToString(",")})", ListSerializer(Profile.serializer()))
@@ -915,7 +936,7 @@ class StaffRepository(private val client: SupabaseClient) {
             put("p_questions", buildJsonArray {
                 questions.forEach { q ->
                     add(buildJsonObject {
-                        put("kind", if (q.fillBlank) "fill_blank" else "choice")
+                        put("kind", q.kind)
                         put("prompt", q.prompt.trim())
                         if (q.fillBlank) {
                             put("answers", buildJsonArray { q.answers.map { it.trim() }.filter { it.isNotEmpty() }.forEach { add(JsonPrimitive(it)) } })
@@ -974,17 +995,15 @@ class StaffRepository(private val client: SupabaseClient) {
      * Asks the ai-quiz Edge Function for a draft quiz from a [topic] and/or text extracted from a PDF.
      * Nothing is saved: the draft goes into the quiz editor for the professor to review and publish.
      */
-    /**
-     * [types] is "choice", "fill_blank" or "mixed"; for "mixed", [fillCount] of the [count]
-     * questions are fill in the blank (the server picks half when it is null).
-     */
-    suspend fun generateQuizDraft(topic: String?, sourceText: String?, count: Int, difficulty: String,
-                                  types: String = "choice", fillCount: Int? = null): GeneratedQuiz =
+    /** [mix] says how many questions of each kind to draft (3-20 in total). */
+    suspend fun generateQuizDraft(topic: String?, sourceText: String?, mix: QuestionMix, difficulty: String): GeneratedQuiz =
         client.invokeFunction("ai-quiz", buildJsonObject {
             topic?.takeIf { it.isNotBlank() }?.let { put("topic", it.trim()) }
             sourceText?.takeIf { it.isNotBlank() }?.let { put("source_text", it) }
-            put("count", count); put("difficulty", difficulty); put("types", types)
-            fillCount?.let { put("fill_count", it) }
+            put("count", mix.total); put("difficulty", difficulty)
+            put("mix", buildJsonObject {
+                put("choice", mix.choice); put("true_false", mix.trueFalse); put("fill_blank", mix.fillBlank)
+            })
         }, GeneratedQuiz.serializer())
 
     suspend fun setLessonPublished(lessonId: String, published: Boolean) {
@@ -1029,6 +1048,16 @@ class StaffRepository(private val client: SupabaseClient) {
         })
     }
 
+    /** Per-question results of a quiz across the caller's students. */
+    suspend fun quizItemAnalysis(quizId: String): List<com.forensim.app.core.model.QuestionAnalysis> =
+        client.rpc("professor_quiz_item_analysis", buildJsonObject { put("p_quiz_id", quizId) },
+            ListSerializer(com.forensim.app.core.model.QuestionAnalysis.serializer()))
+
+    /** Platform activity per week, oldest first (admins only). */
+    suspend fun weeklyActivity(weeks: Int = 8): List<com.forensim.app.core.model.WeeklyActivity> =
+        client.rpc("admin_weekly_activity", buildJsonObject { put("p_weeks", weeks) },
+            ListSerializer(com.forensim.app.core.model.WeeklyActivity.serializer()))
+
     suspend fun platformStats(): Map<String, Long> {
         val obj = client.rpc("admin_platform_stats", JsonObject(emptyMap()), JsonObject.serializer())
         return obj.mapValues { (_, v) -> (v as? JsonPrimitive)?.contentOrNull?.toLongOrNull() ?: 0L }
@@ -1061,7 +1090,7 @@ data class GeneratedQuiz(
 @kotlinx.serialization.Serializable
 data class GeneratedQuestion(
     val prompt: String,
-    /** "choice" or "fill_blank". */
+    /** "choice", "true_false" (options True, False) or "fill_blank". */
     val kind: String = "choice",
     val options: List<String> = emptyList(),
     val correct: Int = -1,
@@ -1070,14 +1099,24 @@ data class GeneratedQuestion(
     val explanation: String = "",
 )
 
-/** One multiple-choice question in a professor's new quiz. [correct] is the 0-based option index. */
+/**
+ * One question in a professor's new quiz. [kind] is "choice", "true_false" (options True, False)
+ * or "fill_blank". [correct] is the 0-based option index.
+ */
 data class QuizDraftQuestion(
     val prompt: String,
     val options: List<String>,
     val correct: Int,
     val explanation: String = "",
     val points: Int = 1,
-    /** Fill in the blank: no options; any of [answers] is accepted (case and extra spaces ignored). */
-    val fillBlank: Boolean = false,
+    val kind: String = "choice",
+    /** Fill in the blank: any of [answers] is accepted (case and extra spaces ignored). */
     val answers: List<String> = emptyList(),
-)
+) {
+    val fillBlank: Boolean get() = kind == "fill_blank"
+}
+
+/** How many AI questions of each kind to draft. */
+data class QuestionMix(val choice: Int, val trueFalse: Int, val fillBlank: Int) {
+    val total: Int get() = choice + trueFalse + fillBlank
+}

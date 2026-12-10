@@ -471,8 +471,6 @@ private fun AdvancedSettings() {
     var confirmEverywhere by remember { mutableStateOf(false) }
     var downloading by remember { mutableStateOf(false) }
     var busyEverywhere by remember { mutableStateOf(false) }
-    var ping by remember { mutableStateOf<String?>(null) }
-    var testing by remember { mutableStateOf(false) }
     // Result message shown at the bottom: text plus whether it is an error.
     var done by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
 
@@ -494,13 +492,14 @@ private fun AdvancedSettings() {
         Text(stringResource(R.string.download_offline_body), style = MaterialTheme.typography.bodySmall, color = sub)
         Spacer(Modifier.height(Spacing.sm))
         val savedMsg = R.string.download_offline_done
+        val resources = androidx.compose.ui.platform.LocalResources.current
         OutlinedButton(onClick = {
             downloading = true; done = null
             scope.launch {
                 done = try {
                     val n = c.learning.downloadForOffline()
                     measureStorage()
-                    context.getString(savedMsg, n) to false
+                    resources.getString(savedMsg, n) to false
                 } catch (e: Exception) {
                     (e.message ?: "Download failed.") to true
                 }
@@ -564,52 +563,6 @@ private fun AdvancedSettings() {
             colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
             Text(stringResource(R.string.sign_out_everywhere))
         }
-    }
-
-    // ---------------------------------------------------------------- diagnostics
-    SectionHeader(stringResource(R.string.section_diagnostics))
-    val online = rememberIsOnline()
-    val notTested = stringResource(R.string.diag_not_tested)
-    val diag = listOf(
-        stringResource(R.string.diag_app_version) to "${com.forensim.app.BuildConfig.VERSION_NAME} (${com.forensim.app.BuildConfig.VERSION_CODE})",
-        stringResource(R.string.diag_android) to "${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT})",
-        stringResource(R.string.diag_device) to "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}",
-        stringResource(R.string.diag_connection) to stringResource(if (online) R.string.diag_online else R.string.diag_offline),
-        stringResource(R.string.diag_server) to (ping ?: notTested),
-    )
-    ForensimCard {
-        diag.forEachIndexed { i, (label, value) ->
-            if (i > 0) HorizontalDivider(Modifier.padding(vertical = Spacing.xs), color = MaterialTheme.colorScheme.outlineVariant)
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                Text(value, style = MaterialTheme.typography.bodyMedium, color = sub)
-            }
-        }
-        Spacer(Modifier.height(Spacing.sm))
-        val okFmt = R.string.diag_server_ok
-        val failText = stringResource(R.string.diag_server_fail)
-        OutlinedButton(onClick = {
-            testing = true
-            scope.launch {
-                ping = runCatching { c.auth.pingServer() }.fold({ context.getString(okFmt, it.toInt()) }, { failText })
-                testing = false
-            }
-        }, enabled = !testing, modifier = buttonMod) { Text(stringResource(if (testing) R.string.testing else R.string.test_connection)) }
-        val copiedMsg = stringResource(R.string.diagnostics_copied)
-        Spacer(Modifier.height(Spacing.sm))
-        OutlinedButton(onClick = {
-            val text = "ForenSim diagnostics\n" + diag.joinToString("\n") { (l, v) -> "$l: $v" }
-            val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-            cm.setPrimaryClip(android.content.ClipData.newPlainText("ForenSim diagnostics", text))
-            done = copiedMsg to false
-        }, modifier = buttonMod) { Text(stringResource(R.string.copy_diagnostics)) }
-        Spacer(Modifier.height(Spacing.sm))
-        OutlinedButton(onClick = {
-            runCatching {
-                context.startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                    android.net.Uri.fromParts("package", context.packageName, null)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
-            }
-        }, modifier = buttonMod) { Text(stringResource(R.string.app_info)) }
     }
 
     // ---------------------------------------------------------------- reset

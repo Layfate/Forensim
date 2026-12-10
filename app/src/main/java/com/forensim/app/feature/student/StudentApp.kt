@@ -1,5 +1,6 @@
 package com.forensim.app.feature.student
 
+import kotlinx.coroutines.launch
 import com.forensim.app.core.designsystem.NavMotion
 import androidx.navigation.NavDestination.Companion.hierarchy
 
@@ -98,19 +99,28 @@ fun StudentApp(user: UserAccount) {
     var onboarding by androidx.compose.runtime.saveable.rememberSaveable {
         androidx.compose.runtime.mutableStateOf(ob.isPending(context, user.email) && !ob.isDone(context, user.id))
     }
-    // Also ask the server how old the account is, so a new account gets onboarding even if the
-    // sign-up flag was lost or it was created with Google / Facebook.
+    // The account itself also records that setup is finished (user_metadata.onboarded), so the
+    // slides show only once per account: not again after a reinstall, on another phone, or on
+    // a later sign-in. A new account still gets them if the sign-up flag was lost or it was
+    // created with Google / Facebook (account younger than NEW_ACCOUNT_WINDOW).
     val container = com.forensim.app.ui.LocalAppContainer.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     androidx.compose.runtime.LaunchedEffect(user.id) {
-        if (!onboarding && !ob.isDone(context, user.id)) {
-            val created = container.auth.accountCreatedAt()
-            if (created != null && java.time.Duration.between(created, java.time.Instant.now()) < ob.NEW_ACCOUNT_WINDOW) onboarding = true
+        val info = container.auth.onboardingInfo() ?: return@LaunchedEffect
+        val (created, serverDone) = info
+        when {
+            serverDone -> { ob.markDone(context, user); onboarding = false }
+            // Finished on this device but the server didn't hear about it (offline, older version).
+            ob.isDone(context, user.id) -> container.auth.markOnboarded()
+            !onboarding && created != null &&
+                java.time.Duration.between(created, java.time.Instant.now()) < ob.NEW_ACCOUNT_WINDOW -> onboarding = true
         }
     }
     if (onboarding) {
         com.forensim.app.feature.onboarding.OnboardingFlow(user) { answers ->
-            com.forensim.app.feature.onboarding.Onboarding.complete(context, user, answers)
+            ob.complete(context, user, answers)
             onboarding = false
+            scope.launch { container.auth.markOnboarded() }
         }
         return
     }

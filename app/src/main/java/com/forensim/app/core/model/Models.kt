@@ -238,11 +238,12 @@ data class Question(
     val position: Int,
     val prompt: String,
     val objective: String = "",
-    /** "choice" (multiple choice) or "fill_blank" (typed answer, no options). */
+    /** "choice" (multiple choice), "true_false" (options True, False) or "fill_blank" (typed answer, no options). */
     val kind: String = "choice",
     @SerialName("question_options") val options: List<QuestionOption> = emptyList(),
 ) {
     val isFillBlank: Boolean get() = kind == "fill_blank"
+    val isTrueFalse: Boolean get() = kind == "true_false"
 }
 
 @Serializable
@@ -258,6 +259,38 @@ data class QuizAttempt(
     val late: Boolean = false,
     val score: Double? = null,
     @SerialName("max_score") val maxScore: Double? = null,
+    /** Times the student left the app while this graded attempt was open (shown to the professor). */
+    @SerialName("left_app_count") val leftAppCount: Int = 0,
+)
+
+/** One question of a quiz across the professor's students (professor_quiz_item_analysis). */
+@Serializable
+data class QuestionAnalysis(
+    @SerialName("question_id") val questionId: String,
+    val position: Int = 0,
+    val prompt: String,
+    val kind: String = "choice",
+    /** Students with a submitted attempt. */
+    val students: Int = 0,
+    val answered: Int = 0,
+    val correct: Int = 0,
+    @SerialName("top_wrong") val topWrong: String? = null,
+    @SerialName("top_wrong_count") val topWrongCount: Int? = null,
+) {
+    /** Share of students who got it right, or null when no one has submitted. */
+    val correctShare: Double? get() = if (students > 0) correct.toDouble() / students else null
+}
+
+/** One week of platform activity for the admin Stats tab (admin_weekly_activity). */
+@Serializable
+data class WeeklyActivity(
+    @SerialName("week_start") val weekStart: String,
+    @SerialName("active_students") val activeStudents: Int = 0,
+    @SerialName("new_accounts") val newAccounts: Int = 0,
+    @SerialName("quiz_attempts") val quizAttempts: Int = 0,
+    @SerialName("simulation_runs") val simulationRuns: Int = 0,
+    @SerialName("lessons_completed") val lessonsCompleted: Int = 0,
+    @SerialName("ai_requests") val aiRequests: Int = 0,
 )
 
 @Serializable

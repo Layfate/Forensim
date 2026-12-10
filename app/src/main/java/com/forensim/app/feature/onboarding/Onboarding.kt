@@ -160,6 +160,12 @@ object Onboarding {
     /** True once this account has finished (or skipped) onboarding on this device. */
     fun isDone(context: Context, userId: String) = prefs(context).getBoolean("done_$userId", false)
 
+    /** Ends onboarding on this device without answers (the account finished it elsewhere). */
+    fun markDone(context: Context, user: UserAccount) {
+        prefs(context).edit().putBoolean("done_${user.id}", true).apply()
+        clearPending(context, user.email)
+    }
+
     /** Accounts younger than this still get onboarding (covers Google / Facebook sign-ups too). */
     val NEW_ACCOUNT_WINDOW: java.time.Duration = java.time.Duration.ofDays(1)
 

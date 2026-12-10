@@ -27,8 +27,8 @@ android {
         applicationId = "com.forensim.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 9
-        versionName = "0.4.3"
+        versionCode = 10
+        versionName = "0.4.5"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

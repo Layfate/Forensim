@@ -315,6 +315,7 @@ class StudentDashboardViewModel(private val c: AppContainer) : ViewModel() {
     }
 
     fun join(code: String) {
+        if (joinBusy) return
         joinError = null
         if (code.isBlank()) { joinError = "Enter the code from your professor."; return }
         joinBusy = true

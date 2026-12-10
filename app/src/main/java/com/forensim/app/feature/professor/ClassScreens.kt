@@ -654,8 +654,11 @@ internal fun ProfessorClassDetail(
                 if (showStudents) {
                 if (pending.isNotEmpty()) {
                     item("requests") {
+                        // While "Approve all" runs, the single buttons wait (one decision per request).
+                        val allBusy = "${k.id}:*" in vm.reviewing
                         SectionHeader("Requests to join (${pending.size})", trailing = {
-                            if (pending.size > 1) TextButton(onClick = { vm.reviewJoin(k, null, true) }) { Text("Approve all") }
+                            if (pending.size > 1) TextButton(onClick = { vm.reviewJoin(k, null, true) }, enabled = !allBusy,
+                                colors = androidx.compose.material3.ButtonDefaults.textButtonColors(contentColor = com.forensim.app.core.designsystem.ForensimTheme.colors.success)) { Text("Approve all") }
                         })
                         ForensimCard {
                             pending.forEachIndexed { i, e ->
@@ -665,9 +668,12 @@ internal fun ProfessorClassDetail(
                                         Text(d.name(e.studentId), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text("Wants to join", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                    TextButton(onClick = { vm.reviewJoin(k, e.studentId, false) },
+                                    TextButton(onClick = { vm.reviewJoin(k, e.studentId, false) }, enabled = !allBusy,
                                         colors = androidx.compose.material3.ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Decline") }
-                                    com.forensim.app.core.designsystem.FilledTonalButton(onClick = { vm.reviewJoin(k, e.studentId, true) }) { Text("Approve") }
+                                    com.forensim.app.core.designsystem.Button(onClick = { vm.reviewJoin(k, e.studentId, true) }, enabled = !allBusy,
+                                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                            containerColor = com.forensim.app.core.designsystem.ForensimTheme.colors.success,
+                                            contentColor = androidx.compose.ui.graphics.Color.White)) { Text("Approve") }
                                 }
                             }
                         }
@@ -682,14 +688,12 @@ internal fun ProfessorClassDetail(
                     if (roster.isEmpty()) item("no-students") {
                         Text("No students yet. Share the class code above.", style = MaterialTheme.typography.bodyMedium)
                     }
-                    val lessonIds = lessons.map { it.id }.toSet()
-                    val quizIds = (classQuizzes + shared).map { it.id }.toSet()
-                    items(roster, key = { "student-" + it.studentId }) { e ->
-                        val done = d.progress.count { it.studentId == e.studentId && it.lessonId in lessonIds }
-                        val graded = d.quizAttempts.filter { it.studentId == e.studentId && it.status == "submitted" && it.quizId in quizIds }
+                    // Just the list: name, and the student ID (or e-mail) to tell students apart.
+                    items(roster.sortedBy { d.name(it.studentId).lowercase() }, key = { "student-" + it.studentId }) { e ->
+                        val p = d.profiles[e.studentId]
                         StudentRosterCard(
                             name = d.name(e.studentId),
-                            details = "$done/$unlocked lessons done · Quiz avg ${avgPct(graded.map { it.score to it.maxScore }).replace("-", "—")}",
+                            details = p?.studentId?.takeIf { it.isNotBlank() }?.let { "Student ID $it" } ?: p?.email,
                             onOpen = { openStudent(k.id, e.studentId) },
                             onRemove = { removing = e.studentId },
                         )
@@ -831,9 +835,9 @@ private fun ClassHeaderCard(
     }
 }
 
-/** One tappable card per student: initials, name, progress, a remove button and a chevron. */
+/** One tappable card per student: initials, name, student ID, a remove button and a chevron. */
 @Composable
-private fun StudentRosterCard(name: String, details: String, onOpen: () -> Unit, onRemove: () -> Unit) {
+private fun StudentRosterCard(name: String, details: String?, onOpen: () -> Unit, onRemove: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     com.forensim.app.core.designsystem.ForensimCard(onClick = onOpen, modifier = Modifier.padding(bottom = Spacing.xs),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(start = Spacing.md, end = Spacing.xs, top = 10.dp, bottom = 10.dp)) {
@@ -846,8 +850,10 @@ private fun StudentRosterCard(name: String, details: String, onOpen: () -> Unit,
             }
             Column(Modifier.weight(1f)) {
                 Text(name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                Text(details, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 1,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                details?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                }
             }
             com.forensim.app.core.designsystem.IconButton(onClick = onRemove) {
                 Icon(Icons.Outlined.PersonRemove, contentDescription = "Remove $name from the class", tint = cs.onSurfaceVariant)

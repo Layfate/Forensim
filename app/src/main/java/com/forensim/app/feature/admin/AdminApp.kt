@@ -96,6 +96,7 @@ data class AdminData(
     val enrollments: List<com.forensim.app.core.model.Enrollment> = emptyList(),
     val lessonSubjects: List<com.forensim.app.core.model.LessonModuleRef> = emptyList(),
     val quizLinks: List<com.forensim.app.core.model.QuizClassRef> = emptyList(),
+    val weekly: List<com.forensim.app.core.model.WeeklyActivity> = emptyList(),
 )
 
 class AdminViewModel(private val c: AppContainer) : ViewModel() {
@@ -104,8 +105,12 @@ class AdminViewModel(private val c: AppContainer) : ViewModel() {
 
     init { load() }
 
+    private var loadJob: kotlinx.coroutines.Job? = null
+
     fun load() {
-        viewModelScope.launch {
+        // A newer load replaces one still running, so quick actions don't stack up full reloads.
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
             if (state is Load.Error) state = Load.Loading
             state = try { kotlinx.coroutines.coroutineScope {
                 val users = async { c.staff.adminUsers() }
@@ -119,8 +124,9 @@ class AdminViewModel(private val c: AppContainer) : ViewModel() {
                 val enrollments = async { runCatching { c.staff.activeEnrollments() }.getOrDefault(emptyList()) }
                 val lessons = async { runCatching { c.staff.lessonSubjects() }.getOrDefault(emptyList()) }
                 val quizLinks = async { runCatching { c.staff.quizClassLinks() }.getOrDefault(emptyList()) }
+                val weekly = async { runCatching { c.staff.weeklyActivity() }.getOrDefault(emptyList()) }
                 Load.Ready(AdminData(users.await(), courses.await(), classes.await(), stats.await(), audit.await(), settings.await(),
-                    modules.await(), enrollments.await(), lessons.await(), quizLinks.await())) }
+                    modules.await(), enrollments.await(), lessons.await(), quizLinks.await(), weekly.await())) }
             } catch (e: ApiException) {
                 Load.Error(e.message)
             }
@@ -128,13 +134,29 @@ class AdminViewModel(private val c: AppContainer) : ViewModel() {
     }
 
     /** Archives (deactivates) or restores an account. Roles never change here: see admin_set_role. */
+    /** Accounts being archived or restored right now (their buttons wait). */
+    val archiveBusy = androidx.compose.runtime.mutableStateListOf<String>()
+
+    /** The account moves to its new list the moment the admin confirms; a failure moves it back. */
     fun setArchived(u: AdminUser, archived: Boolean) {
         val role = Role.from(u.role) ?: return
+        if (u.userId in archiveBusy) return
+        val status = if (archived) "archived" else "active"
+        fun put(st: String) = (state as? Load.Ready)?.let { r ->
+            state = r.copy(data = r.data.copy(users = r.data.users.map { if (it.userId == u.userId) it.copy(status = st) else it }))
+        }
+        archiveBusy.add(u.userId)
+        put(status)
         viewModelScope.launch {
             message = try {
-                c.staff.adminSetRole(u.userId, role, if (archived) "archived" else "active"); load()
+                c.staff.adminSetRole(u.userId, role, status); load()
                 (if (archived) "Archived " else "Unarchived ") + u.fullName.ifBlank { u.email ?: "account" }
-            } catch (e: ApiException) { e.message }
+            } catch (e: ApiException) {
+                put(u.status)
+                e.message
+            } finally {
+                archiveBusy.remove(u.userId)
+            }
         }
     }
 
@@ -157,9 +179,42 @@ class AdminViewModel(private val c: AppContainer) : ViewModel() {
         }
     }
 
+    /** Add several professors: one result per row as it finishes; null before a run starts. */
+    var bulkResults by mutableStateOf<List<BulkResult>?>(null); private set
+    var bulkRunning by mutableStateOf(false); private set
+    var bulkTotal by mutableStateOf(0); private set
+
+    fun createProfessors(rows: List<NewStaffRow>) {
+        if (bulkRunning || rows.isEmpty()) return
+        bulkRunning = true; bulkTotal = rows.size; bulkResults = emptyList()
+        viewModelScope.launch {
+            try {
+                rows.forEach { r ->
+                    val password = temporaryPassword()
+                    val error = try { c.staff.adminCreateUser(r.email, password, r.name, Role.PROFESSOR); null }
+                        catch (e: ApiException) { e.message }
+                    bulkResults = bulkResults.orEmpty() + BulkResult(r.name, r.email, password, error)
+                }
+                val ok = bulkResults.orEmpty().count { it.error == null }
+                message = "Created $ok professor account(s)"
+                load()
+            } finally {
+                bulkRunning = false
+            }
+        }
+    }
+
+    fun clearBulk() { if (!bulkRunning) { bulkResults = null; bulkTotal = 0 } }
+
+    /** The setting being saved right now; its button shows progress and can't be tapped again. */
+    var savingSetting by mutableStateOf<String?>(null); private set
+
     fun saveSetting(key: String, value: kotlinx.serialization.json.JsonElement) {
+        if (savingSetting != null) return
+        savingSetting = key
         viewModelScope.launch {
             message = try { c.staff.updateSetting(key, value); load(); "Setting saved" } catch (e: ApiException) { e.message }
+            finally { savingSetting = null }
         }
     }
 }
@@ -181,6 +236,7 @@ fun AdminApp(user: UserAccount) {
     var showReports by rememberSaveable { mutableStateOf(false) }
     var userQuery by rememberSaveable { mutableStateOf("") }
     var creating by rememberSaveable { mutableStateOf<Role?>(null) }
+    var bulkAdding by rememberSaveable { mutableStateOf(false) }
     var auditFilter by rememberSaveable { mutableStateOf<String?>(null) }
     val current = AdminTab.entries[tab]
     val tabStates = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
@@ -236,6 +292,7 @@ fun AdminApp(user: UserAccount) {
                                         androidx.compose.material3.OutlinedButton(onClick = { vm.accountError = null; creating = Role.ADMIN },
                                             modifier = Modifier.weight(1f).heightIn(min = Spacing.touchTarget)) { Text("Add admin") }
                                     }
+                                    TextButton(onClick = { bulkAdding = true }) { Text("Add several professors from a list") }
                                 }
                                 item("user-categories") {
                                     UserCategoryTabs(category, counts = UserCategory.entries.associateWith { c -> d.users.count(c::matches) }) { category = it }
@@ -288,6 +345,14 @@ fun AdminApp(user: UserAccount) {
                                     DashboardStats("Requests" to "${stats["ai_requests_7d"] ?: 0}",
                                         "Blocked" to "${stats["ai_blocked_7d"] ?: 0}", colored = false)
                                 }
+                                if (d.weekly.isNotEmpty()) item("weekly-activity") { WeeklyActivitySection(d.weekly) }
+                                item("report-download") {
+                                    Spacer(Modifier.height(Spacing.md))
+                                    DownloadReportButton(d, onResult = { vm.message = it })
+                                    Text("Accounts, activity, the weekly numbers above and every class with its student count. Opens in Excel or Google Sheets.",
+                                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(top = Spacing.xs))
+                                }
                             }
                             AdminTab.AUDIT -> auditItems(d, auditFilter?.let { f -> AuditGroup.entries.firstOrNull { it.name == f } }) { auditFilter = it?.name }
                             AdminTab.SETTINGS -> item { SettingsPanel(d, vm, onProfile = { showProfile = true }) }
@@ -298,6 +363,7 @@ fun AdminApp(user: UserAccount) {
         }
     }
     creating?.let { r -> CreateAccountDialog(vm, initialRole = r, onDismiss = { creating = null }) }
+    if (bulkAdding) BulkProfessorsDialog(vm, onDismiss = { bulkAdding = false })
     unarchiving?.let { u ->
         AlertDialog(
             onDismissRequest = { unarchiving = null },
@@ -464,7 +530,8 @@ private fun SettingsPanel(d: AdminData, vm: AdminViewModel, onProfile: () -> Uni
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
         Text("Provider keys are configured as server secrets in Supabase, never in the app.", style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = Spacing.xs))
-        PrimaryButton("Save limit", onClick = { limit.toIntOrNull()?.let { vm.saveSetting("ai_daily_limit", JsonPrimitive(it)) } }, enabled = limit.toIntOrNull() != null)
+        PrimaryButton(if (vm.savingSetting == "ai_daily_limit") "Saving" else "Save limit", onClick = { limit.toIntOrNull()?.let { vm.saveSetting("ai_daily_limit", JsonPrimitive(it)) } },
+            enabled = limit.toIntOrNull() != null, loading = vm.savingSetting == "ai_daily_limit")
         SectionHeader("System notice")
         val live = value("system_notice")
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
@@ -483,9 +550,11 @@ private fun SettingsPanel(d: AdminData, vm: AdminViewModel, onProfile: () -> Uni
         }
         Spacer(Modifier.height(Spacing.sm))
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-            PrimaryButton(if (live.isBlank()) "Publish notice" else "Update notice", onClick = { vm.saveSetting("system_notice", JsonPrimitive(notice.trim())) },
-                enabled = notice.isNotBlank() && notice.trim() != live, modifier = Modifier.weight(1f))
-            if (live.isNotBlank()) androidx.compose.material3.OutlinedButton(onClick = { notice = ""; vm.saveSetting("system_notice", JsonPrimitive("")) },
+            val savingNotice = vm.savingSetting == "system_notice"
+            PrimaryButton(if (savingNotice) "Saving" else if (live.isBlank()) "Publish notice" else "Update notice", onClick = { vm.saveSetting("system_notice", JsonPrimitive(notice.trim())) },
+                enabled = notice.isNotBlank() && notice.trim() != live, loading = savingNotice, modifier = Modifier.weight(1f))
+            if (live.isNotBlank()) com.forensim.app.core.designsystem.OutlinedButton(onClick = { notice = ""; vm.saveSetting("system_notice", JsonPrimitive("")) },
+                enabled = !savingNotice,
                 modifier = Modifier.weight(1f).heightIn(min = Spacing.touchTarget)) { Text("Remove notice") }
         }
         SectionHeader("Account")

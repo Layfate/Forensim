@@ -8,6 +8,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.layout.width
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -206,6 +207,8 @@ internal fun ProfessorQuizDetail(vm: ProfessorViewModel, quizId: String, onBack:
                     AnswerVisibilityPicker(q.reviewPolicy) { vm.setPolicy(q, it) }
                 }
 
+                if (latest.isNotEmpty()) item("analysis") { QuestionAnalysisSection(q.id, latest.size) }
+
                 item("results-header") {
                     SectionHeader("Results (${latest.size})", trailing = if (latest.isEmpty() && roster.isEmpty()) null else {
                         { DownloadScoresButton(vm, title, latest, byStudent, waiting.map { it.studentId }, d::name) }
@@ -285,10 +288,10 @@ private fun scoresCsv(latest: List<QuizAttempt>, byStudent: Map<String, List<Qui
     val rows = latest.map { a ->
         val pct = if (a.score != null && (a.maxScore ?: 0.0) > 0) "%.1f%%".format(java.util.Locale.US, a.score / a.maxScore!! * 100) else ""
         listOf(name(a.studentId), if (a.late) "Late" else "Submitted", num(a.score), num(a.maxScore), pct,
-            a.submittedAt?.let(::submittedLabel) ?: "")
-    } + waiting.map { listOf(name(it), "Not submitted", "", "", "", "") }
+            a.submittedAt?.let(::submittedLabel) ?: "", a.leftAppCount.toString())
+    } + waiting.map { listOf(name(it), "Not submitted", "", "", "", "", "") }
     return buildString {
-        appendLine("No.,Student,Status,Score,Max score,Percent,Submitted")
+        appendLine("No.,Student,Status,Score,Max score,Percent,Submitted,Times left the app")
         rows.sortedBy { (it[0] as String).lowercase() }.forEachIndexed { i, r ->
             appendLine((listOf(i + 1) + r).joinToString(",") { cell(it) })
         }
@@ -303,6 +306,10 @@ private fun ResultRow(name: String, a: QuizAttempt) {
             a.submittedAt?.let(::submittedLabel)?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+        }
+        if (a.leftAppCount > 0) {
+            StatusChip("Left app ${a.leftAppCount}×", Tone.ATTENTION)
+            Spacer(Modifier.padding(start = Spacing.xs))
         }
         if (a.late) {
             StatusChip("Late", Tone.ATTENTION)
@@ -372,4 +379,65 @@ private fun EditQuizClassesDialog(vm: ProfessorViewModel, d: TeachingData, q: co
         },
         dismissButton = { com.forensim.app.core.designsystem.TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
+}
+
+
+/**
+ * Which questions students got wrong: share correct per question, the hardest one first marked,
+ * and the most common wrong answer. Each student's latest submission, across all the professor's
+ * students who took the quiz. Reloads when a new submission comes in ([submissions]).
+ */
+@Composable
+private fun QuestionAnalysisSection(quizId: String, submissions: Int) {
+    val container = com.forensim.app.ui.LocalAppContainer.current
+    var rows by androidx.compose.runtime.remember(quizId) { androidx.compose.runtime.mutableStateOf<List<com.forensim.app.core.model.QuestionAnalysis>?>(null) }
+    var failed by androidx.compose.runtime.remember(quizId) { androidx.compose.runtime.mutableStateOf(false) }
+    LaunchedEffect(quizId, submissions) {
+        runCatching { container.staff.quizItemAnalysis(quizId) }
+            .onSuccess { rows = it; failed = false }.onFailure { failed = rows == null }
+    }
+    val cs = MaterialTheme.colorScheme
+    SectionHeader("Question analysis")
+    Text("How many students answered each question correctly, and the wrong answer they picked most. Use it to see which topics to go over again.",
+        style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, modifier = Modifier.padding(bottom = Spacing.sm))
+    val list = rows
+    when {
+        failed -> Text("Couldn't load the question analysis.", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+        list == null -> androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
+        list.isEmpty() -> Text("This quiz has no questions.", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+        else -> {
+            val hardest = list.filter { it.students > 0 }.minByOrNull { it.correctShare ?: 1.0 }
+                ?.takeIf { (it.correctShare ?: 1.0) < 1.0 }
+            ForensimCard {
+                list.forEachIndexed { i, r ->
+                    if (i > 0) HorizontalDivider(Modifier.padding(vertical = Spacing.xs), color = cs.outlineVariant)
+                    val share = r.correctShare ?: 0.0
+                    val low = share < 0.5
+                    Column(Modifier.fillMaxWidth().padding(vertical = Spacing.xs), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Q${i + 1}", style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant)
+                            Spacer(Modifier.width(Spacing.sm))
+                            if (r == hardest) StatusChip("Hardest", Tone.ATTENTION)
+                            Spacer(Modifier.weight(1f))
+                            Text("${(share * 100).toInt()}% correct", style = MaterialTheme.typography.titleSmall,
+                                color = if (low) cs.error else cs.onSurface)
+                        }
+                        Text(r.prompt, style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        androidx.compose.material3.LinearProgressIndicator(
+                            progress = { share.toFloat() }, modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
+                            color = if (low) cs.error else cs.primary, trackColor = cs.surfaceContainerHighest, drawStopIndicator = {},
+                        )
+                        Text(buildString {
+                            append("${r.correct} of ${r.students} correct")
+                            if (r.answered < r.students) append(" · ${r.students - r.answered} left it blank")
+                        }, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                        r.topWrong?.let { w ->
+                            Text("Most common wrong answer: \"$w\" (${r.topWrongCount ?: 0})",
+                                style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

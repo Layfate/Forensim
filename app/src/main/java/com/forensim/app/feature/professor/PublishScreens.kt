@@ -4,7 +4,15 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -29,8 +37,16 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.RadioButtonChecked
 import androidx.compose.material.icons.automirrored.outlined.ShortText
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.ArrowDownward
+import androidx.compose.material.icons.outlined.ArrowUpward
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Remove
+import androidx.compose.material.icons.outlined.ThumbsUpDown
 import androidx.compose.foundation.selection.toggleable
-import com.forensim.app.core.designsystem.colors
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import com.forensim.app.core.designsystem.IconButton
@@ -53,6 +69,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -198,6 +216,19 @@ fun UploadPdfScreen(vm: ProfessorViewModel, classId: String?, onBack: () -> Unit
 
 // ----------------------------------------------------------------------------- quiz builder
 
+/** The three kinds of question a professor can write. [key] is the server's questions.kind. */
+internal enum class QKind(val key: String, val label: String) {
+    CHOICE("choice", "Multiple choice"),
+    TRUE_FALSE("true_false", "True or false"),
+    FILL_BLANK("fill_blank", "Fill in the blank");
+
+    val icon: androidx.compose.ui.graphics.vector.ImageVector get() = when (this) {
+        CHOICE -> Icons.Outlined.RadioButtonChecked
+        TRUE_FALSE -> Icons.Outlined.ThumbsUpDown
+        FILL_BLANK -> Icons.AutoMirrored.Outlined.ShortText
+    }
+}
+
 /**
  * The quiz being written. Lives in a view model tied to the Create quiz screen, so nothing typed
  * is lost while the professor is on the separate "Generate with AI" page and comes back.
@@ -205,65 +236,169 @@ fun UploadPdfScreen(vm: ProfessorViewModel, classId: String?, onBack: () -> Unit
 class QuizDraftViewModel : androidx.lifecycle.ViewModel() {
     var title by mutableStateOf("")
     var graded by mutableStateOf(true)
+    /** Time limit in minutes as typed; blank = none. */
     var minutes by mutableStateOf("")
+    /** The professor picked "Custom" for the time limit (shows the minutes field). */
+    var customTime by mutableStateOf(false)
     /** When students can start taking it; null = right away / no deadline. */
     var opensAt by mutableStateOf<java.time.Instant?>(null)
     var closesAt by mutableStateOf<java.time.Instant?>(null)
-    internal val questions = mutableStateListOf(DraftQuestion())
+    internal val questions = mutableStateListOf<DraftQuestion>()
     /** How many AI questions were just added (shows the "check them" note). */
     var aiAdded by mutableStateOf<Int?>(null)
     /** Classes the quiz goes to; the first one chosen is its home class (and subject). */
     val classIds = mutableStateListOf<String>()
-    /** Show (and publish) multiple choice as Part I and fill in the blank as Part II. */
+    /** Show (and publish) the questions grouped: multiple choice, true or false, fill in the blank. */
     var groupByType by mutableStateOf(true)
+    /** Set after Publish was tapped with something missing: problems are then marked in red. */
+    var showProblems by mutableStateOf(false)
+    /** The question just deleted and where it was, for Undo. */
+    internal var removed by mutableStateOf<Pair<Int, DraftQuestion>?>(null)
 
     /** Questions in the order they are shown and published. */
     internal val ordered: List<DraftQuestion> get() =
-        if (groupByType) questions.filter { !it.fillBlank } + questions.filter { it.fillBlank } else questions.toList()
+        if (groupByType) questions.sortedBy { it.kind.ordinal } else questions.toList()
+
+    /** Anything typed that leaving the page would throw away. */
+    val hasContent: Boolean get() = title.isNotBlank() || questions.any { !it.blank }
+
+    internal fun add(kind: QKind): DraftQuestion {
+        // Keep the page tidy: finished questions fold up when a new one is started.
+        questions.forEach { if (it.complete) it.expanded = false }
+        return DraftQuestion(kind).also { questions.add(it) }
+    }
+
+    internal fun remove(q: DraftQuestion) {
+        val i = questions.indexOf(q)
+        if (i < 0) return
+        questions.removeAt(i)
+        removed = i to q
+    }
+
+    fun undoRemove() {
+        removed?.let { (i, q) -> questions.add(i.coerceAtMost(questions.size), q) }
+        removed = null
+    }
+
+    internal fun duplicate(q: DraftQuestion): DraftQuestion {
+        val copy = q.copy()
+        questions.add(questions.indexOf(q) + 1, copy)
+        return copy
+    }
+
+    /** The question shown [by] places before (-1) or after (+1) [q], if it can swap with it. */
+    private fun neighbour(q: DraftQuestion, by: Int): DraftQuestion? {
+        val list = ordered
+        val other = list.getOrNull(list.indexOf(q) + by) ?: return null
+        // When grouped, a question only moves inside its own part.
+        return other.takeIf { !groupByType || it.kind == q.kind }
+    }
+
+    internal fun canMove(q: DraftQuestion, by: Int) = neighbour(q, by) != null
+
+    internal fun move(q: DraftQuestion, by: Int) {
+        val other = neighbour(q, by) ?: return
+        val i = questions.indexOf(q)
+        val j = questions.indexOf(other)
+        questions[i] = other
+        questions[j] = q
+    }
 
     fun addGenerated(draft: com.forensim.app.core.data.GeneratedQuiz) {
         if (title.isBlank() && draft.title.isNotBlank()) title = draft.title
         val fresh = draft.questions.map(DraftQuestion::from)
-        // Replace the untouched starter question; otherwise add after what's already written.
-        if (questions.all { it.blank }) questions.clear()
+        // Drop untouched empty questions; otherwise add after what's already written.
+        questions.removeAll { it.blank }
+        questions.forEach { if (it.complete) it.expanded = false }
         questions.addAll(fresh)
         aiAdded = fresh.size
     }
 }
 
-internal class DraftQuestion {
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+internal class DraftQuestion(kind: QKind = QKind.CHOICE) {
+    var kind by mutableStateOf(kind)
     var prompt by mutableStateOf("")
-    /** False = multiple choice, true = fill in the blank. */
-    var fillBlank by mutableStateOf(false)
-    val options = mutableStateListOf("", "")
+    /** Multiple choice: the choices, and the 0-based index of the right one (-1 = not marked). */
+    val options = mutableStateListOf("", "", "", "")
     var correct by mutableIntStateOf(-1)
+    /** True or false: 0 = the statement is true, 1 = false, -1 = not chosen yet. */
+    var truth by mutableIntStateOf(-1)
     /** Fill in the blank: every answer that counts as correct (case and extra spaces are ignored). */
     val answers = mutableStateListOf("")
     var explanation by mutableStateOf("")
+    var showExplanation by mutableStateOf(false)
+    /** Open for editing, or folded to a one-line summary. */
+    var expanded by mutableStateOf(true)
+    /** Scrolls the page to this question (from the Publish bar's "what's missing"). */
+    val bring = androidx.compose.foundation.relocation.BringIntoViewRequester()
 
-    val complete: Boolean get() = prompt.isNotBlank() && if (fillBlank) answers.any { it.isNotBlank() }
-        else options.size >= 2 && options.all { it.isNotBlank() } && correct in options.indices
-    val blank: Boolean get() = prompt.isBlank() && options.all { it.isBlank() } && answers.all { it.isBlank() } && explanation.isBlank()
-    fun toDraft() = QuizDraftQuestion(prompt, if (fillBlank) emptyList() else options.toList(), if (fillBlank) 0 else correct, explanation,
-        fillBlank = fillBlank, answers = if (fillBlank) answers.filter { it.isNotBlank() } else emptyList())
+    /** What is still missing, as the end of "Question 3: ...", or null when it can be published. */
+    val problem: String? get() = when {
+        prompt.isBlank() -> when (kind) {
+            QKind.CHOICE -> "write the question"
+            QKind.TRUE_FALSE -> "write the statement"
+            QKind.FILL_BLANK -> "write the sentence"
+        }
+        kind == QKind.CHOICE && options.any { it.isBlank() } -> "fill in every choice or remove the empty ones"
+        kind == QKind.CHOICE && options.map { it.trim().lowercase() }.distinct().size < options.size -> "two choices are the same"
+        kind == QKind.CHOICE && correct !in options.indices -> "mark the correct choice"
+        kind == QKind.TRUE_FALSE && truth !in 0..1 -> "choose whether the statement is true or false"
+        kind == QKind.FILL_BLANK && answers.none { it.isNotBlank() } -> "add the correct answer"
+        else -> null
+    }
+    val complete: Boolean get() = problem == null
+    val blank: Boolean get() = prompt.isBlank() && options.all { it.isBlank() } && answers.all { it.isBlank() } &&
+        explanation.isBlank() && correct < 0 && truth < 0
+
+    /** The answer in a few words, for the folded card. */
+    val answerSummary: String? get() = when (kind) {
+        QKind.CHOICE -> options.getOrNull(correct)?.takeIf { it.isNotBlank() }
+        QKind.TRUE_FALSE -> when (truth) { 0 -> "True"; 1 -> "False"; else -> null }
+        QKind.FILL_BLANK -> answers.filter { it.isNotBlank() }.joinToString(" / ").ifBlank { null }
+    }
+
+    fun toDraft() = when (kind) {
+        QKind.CHOICE -> QuizDraftQuestion(prompt, options.map { it.trim() }, correct, explanation, kind = kind.key)
+        QKind.TRUE_FALSE -> QuizDraftQuestion(prompt, listOf("True", "False"), truth, explanation, kind = kind.key)
+        QKind.FILL_BLANK -> QuizDraftQuestion(prompt, emptyList(), 0, explanation, kind = kind.key,
+            answers = answers.map { it.trim() }.filter { it.isNotEmpty() })
+    }
+
+    fun copy() = DraftQuestion(kind).also {
+        it.prompt = prompt
+        it.options.clear(); it.options.addAll(options)
+        it.correct = correct; it.truth = truth
+        it.answers.clear(); it.answers.addAll(answers)
+        it.explanation = explanation; it.showExplanation = showExplanation
+    }
 
     companion object {
         fun from(g: com.forensim.app.core.data.GeneratedQuestion) = DraftQuestion().apply {
             prompt = g.prompt
             explanation = g.explanation
-            if (g.kind == "fill_blank" && g.answers.isNotEmpty()) {
-                fillBlank = true
-                answers.clear(); answers.addAll(g.answers.take(10))
-            } else {
-                options.clear(); options.addAll(g.options.take(6).ifEmpty { listOf("", "") })
-                correct = g.correct.takeIf { it in options.indices } ?: -1
+            when {
+                g.kind == "fill_blank" && g.answers.isNotEmpty() -> {
+                    kind = QKind.FILL_BLANK
+                    answers.clear(); answers.addAll(g.answers.take(10))
+                }
+                g.kind == "true_false" -> {
+                    kind = QKind.TRUE_FALSE
+                    truth = g.correct.takeIf { it in 0..1 } ?: -1
+                }
+                else -> {
+                    options.clear(); options.addAll(g.options.take(6).ifEmpty { listOf("", "") })
+                    correct = g.correct.takeIf { it in options.indices } ?: -1
+                }
             }
+            // AI questions arrive folded, so the professor can scan them and open any to check;
+            // one that still needs something stays open.
+            expanded = !complete
         }
-
-        fun fillBlank() = DraftQuestion().apply { fillBlank = true }
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun CreateQuizScreen(vm: ProfessorViewModel, classId: String?, onBack: () -> Unit, openAiGenerator: (String?) -> Unit) {
     val draft = androidx.lifecycle.viewmodel.compose.viewModel { QuizDraftViewModel() }
@@ -271,223 +406,491 @@ fun CreateQuizScreen(vm: ProfessorViewModel, classId: String?, onBack: () -> Uni
     androidx.compose.runtime.LaunchedEffect(vm.aiDraft) {
         vm.aiDraft?.let { draft.addGenerated(it); vm.aiDraft = null }
     }
-    // Hoisted so the header's "Generate with AI" button knows which class (subject) to draft for.
-    val selected = draft.classIds.firstOrNull()
-    ScreenScaffold(title = "Create quiz", onBack = onBack, actions = {
-        com.forensim.app.core.designsystem.Button(
-            onClick = { openAiGenerator(selected) },
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp),
-            modifier = Modifier.padding(end = Spacing.sm).height(38.dp),
-        ) {
-            Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("Generate with AI", style = MaterialTheme.typography.labelLarge)
-        }
-    }) { inner ->
+    // An error from an earlier quiz shouldn't greet a new one.
+    androidx.compose.runtime.LaunchedEffect(Unit) { if (!vm.publishing) vm.publishError = null }
+
+    // Leaving with questions written asks first, so a stray back tap doesn't lose them.
+    var confirmDiscard by remember { mutableStateOf(false) }
+    val leave = { if (draft.hasContent && !vm.publishing) confirmDiscard = true else onBack() }
+    androidx.activity.compose.BackHandler(enabled = draft.hasContent && !vm.publishing) { confirmDiscard = true }
+    if (confirmDiscard) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmDiscard = false },
+            title = { Text("Discard this quiz?") },
+            text = { Text("The title and questions you wrote will be lost.") },
+            confirmButton = { TextButton(onClick = { confirmDiscard = false; onBack() }) { Text("Discard") } },
+            dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("Keep editing") } },
+        )
+    }
+
+    ScreenScaffold(title = "Create quiz", onBack = leave) { inner ->
         LoadContent(vm.state, vm::load, Modifier.padding(inner)) { d, _ ->
             androidx.compose.runtime.LaunchedEffect(d.classes) {
                 // Start with the class the professor came from (or their first class).
                 draft.classIds.retainAll { id -> d.classById(id) != null }
                 if (draft.classIds.isEmpty()) (classId?.takeIf { d.classById(it) != null } ?: d.sortedClasses.firstOrNull()?.id)?.let { draft.classIds.add(it) }
             }
-            var title by draft::title
-            var graded by draft::graded
-            var minutes by draft::minutes
-            val questions = draft.questions
-            val aiAdded = draft.aiAdded
+            val scope = rememberCoroutineScope()
+            val titleBring = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+            val classesBring = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+            val scheduleBring = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+            val questionsBring = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+            /** Scrolls to [r] once the next frames are laid out (a card may just have unfolded). */
+            fun reveal(r: androidx.compose.foundation.relocation.BringIntoViewRequester) {
+                scope.launch {
+                    androidx.compose.runtime.withFrameNanos { }
+                    androidx.compose.runtime.withFrameNanos { }
+                    r.bringIntoView()
+                }
+            }
 
+            val selected = draft.classIds.firstOrNull()
             val target = selected?.let { d.classById(it) }
             val ordered = draft.ordered
-            val incomplete = ordered.indexOfFirst { !it.complete }
             val scheduleIssue = scheduleProblem(draft.opensAt, draft.closesAt)
-            val ready = target != null && title.trim().length >= 3 && incomplete < 0 && scheduleIssue == null && !vm.publishing
+            val firstIncomplete = ordered.indexOfFirst { !it.complete }
+            // The first thing stopping the quiz from being published, in page order, and how to get to it.
+            val problem: Pair<String, () -> Unit>? = when {
+                draft.title.trim().length < 3 -> "Give the quiz a title." to { reveal(titleBring) }
+                target == null -> "Choose at least one class." to { reveal(classesBring) }
+                scheduleIssue != null -> scheduleIssue to { reveal(scheduleBring) }
+                ordered.isEmpty() -> "Add at least one question." to { reveal(questionsBring) }
+                firstIncomplete >= 0 -> {
+                    val q = ordered[firstIncomplete]
+                    "Question ${firstIncomplete + 1}: ${q.problem}." to { q.expanded = true; reveal(q.bring) }
+                }
+                else -> null
+            }
+            val imeOpen = WindowInsets.isImeVisible
 
-            Column(Modifier.fillMaxSize().padding(inner).imePadding().verticalScroll(rememberScrollState()).padding(horizontal = Spacing.md)) {
-                ReadableColumn {
-                    PageIntro("New quiz", Modifier.padding(top = Spacing.md), description = "Mix multiple choice and fill-in-the-blank questions in one quiz, and give it to as many of your classes as you like. Answers are kept on the server and graded there.")
-                    ClassMultiPicker(d, draft.classIds)
-                    aiAdded?.let { n ->
-                        var reportingDraft by remember { mutableStateOf(false) }
-                        var reportNotice by remember { mutableStateOf<String?>(null) }
-                        Spacer(Modifier.height(Spacing.sm))
-                        Banner("Added $n AI-drafted question${if (n == 1) "" else "s"}. Check each question, answer and explanation before publishing.", Tone.ATTENTION)
-                        // Google Play AI-Generated Content policy: offensive or wrong AI output can be reported in the app.
-                        TextButton(onClick = { reportingDraft = true }) { Text("Report a problem with the AI draft") }
-                        reportNotice?.let { Banner(it, Tone.NEUTRAL) }
-                        if (reportingDraft) {
-                            com.forensim.app.feature.report.ReportDialog(
-                                title = "Report the AI draft",
-                                explanation = "Tell us what's wrong with the AI-generated questions. The current questions are sent to the administrators for review.",
-                                reasons = com.forensim.app.feature.report.AI_REASONS,
-                                onDismiss = { reportingDraft = false },
-                                onSubmit = { reason, details ->
-                                    reportingDraft = false
-                                    val excerpt = ordered.mapIndexed { i, q ->
-                                        "${i + 1}. ${q.prompt}\n" + if (q.fillBlank) "  Answer: " + q.answers.filter { it.isNotBlank() }.joinToString(" / ")
-                                            else q.options.mapIndexed { j, o -> "  ${if (j == q.correct) "*" else "-"} $o" }.joinToString("\n")
-                                    }.joinToString("\n")
-                                    vm.reportAiDraft(reason, details, excerpt) { reportNotice = it }
-                                },
-                            )
-                        }
-                    }
-                    SectionHeader("Settings")
-                    OutlinedTextField(title, { title = it }, label = { Text("Quiz title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    Spacer(Modifier.height(Spacing.sm))
-                    Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-                        FilterChip(selected = graded, onClick = { graded = true }, label = { Text("Graded") })
-                        FilterChip(selected = !graded, onClick = { graded = false }, label = { Text("Practice") })
-                    }
-                    Text(if (graded) "Counts toward grades. Each student can take it once. Questions stay hidden until they start."
-                        else "Instant feedback after each answer. Not graded.",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (graded) {
-                        Spacer(Modifier.height(Spacing.sm))
-                        OutlinedTextField(minutes, { v -> minutes = v.filter(Char::isDigit).take(3) }, label = { Text("Time limit (min)") },
-                            placeholder = { Text("None") }, singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
-                    }
-
-                    SectionHeader("Schedule")
-                    QuizScheduleEditor(draft.opensAt, draft.closesAt, onOpensAt = { draft.opensAt = it }, onClosesAt = { draft.closesAt = it })
-
-                    QuestionsOverview(draft)
-                    var number = 0
-                    val parts = if (draft.groupByType) listOf(
-                        "Part I · Multiple choice" to ordered.filter { !it.fillBlank },
-                        "Part II · Fill in the blank" to ordered.filter { it.fillBlank },
-                    ).filter { it.second.isNotEmpty() } else listOf(null to ordered)
-                    parts.forEach { (heading, list) ->
-                        if (heading != null && parts.size > 1) {
+            Column(Modifier.fillMaxSize().padding(inner).imePadding()) {
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = Spacing.md)) {
+                    ReadableColumn {
+                        // ---- Details
+                        SectionHeader("Details", topPadding = Spacing.md)
+                        ForensimCard {
+                            OutlinedTextField(draft.title, { draft.title = it.take(120) }, label = { Text("Quiz title") },
+                                placeholder = { Text("e.g. Fingerprint patterns") }, singleLine = true,
+                                isError = draft.showProblems && draft.title.trim().length < 3,
+                                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(titleBring))
                             Spacer(Modifier.height(Spacing.md))
-                            PartHeader(heading, list.size, fill = list.first().fillBlank)
-                        }
-                        list.forEach { q ->
-                            number += 1
-                            val n = number
-                            androidx.compose.runtime.key(q) {
-                                SectionHeader("Question $n", trailing = if (questions.size > 1) ({
-                                    IconButton(onClick = { questions.remove(q) }) {
-                                        Icon(Icons.Outlined.DeleteOutline, contentDescription = "Remove question $n")
-                                    }
-                                }) else null)
-                                QuestionEditor(q)
+                            FieldLabel("Type")
+                            Segmented(listOf("Graded", "Practice"), if (draft.graded) 0 else 1, { draft.graded = it == 0 })
+                            Hint(if (draft.graded) "Counts toward grades. Each student can take it once, and questions stay hidden until they start."
+                                else "Students get instant feedback after each answer. Not graded.")
+                            if (draft.graded) {
+                                Spacer(Modifier.height(Spacing.md))
+                                FieldLabel("Time limit")
+                                TimeLimitPicker(draft)
                             }
                         }
-                    }
-                    Spacer(Modifier.height(Spacing.sm))
-                    Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                        OutlinedButton(onClick = { questions.add(DraftQuestion()) }, enabled = questions.size < 100,
-                            modifier = Modifier.weight(1f).heightIn(min = Spacing.touchTarget)) {
-                            Icon(Icons.Outlined.Add, contentDescription = null)
-                            Spacer(Modifier.width(Spacing.xs))
-                            Text("Multiple choice", maxLines = 1)
-                        }
-                        OutlinedButton(onClick = { questions.add(DraftQuestion.fillBlank()) }, enabled = questions.size < 100,
-                            modifier = Modifier.weight(1f).heightIn(min = Spacing.touchTarget)) {
-                            Icon(Icons.Outlined.Add, contentDescription = null)
-                            Spacer(Modifier.width(Spacing.xs))
-                            Text("Fill in the blank", maxLines = 1)
-                        }
-                    }
 
-                    Spacer(Modifier.height(Spacing.md))
-                    when {
-                        vm.publishError != null -> Banner(vm.publishError!!, Tone.ERROR)
-                        draft.classIds.isEmpty() -> Banner("Choose at least one class for this quiz.", Tone.NEUTRAL)
-                        incomplete >= 0 && title.isNotBlank() -> Banner(
-                            if (ordered[incomplete].fillBlank) "Question ${incomplete + 1}: write the question and at least one accepted answer."
-                            else "Question ${incomplete + 1}: fill in the question and every choice, and mark the correct answer.", Tone.NEUTRAL)
+                        // ---- Classes
+                        Column(Modifier.bringIntoViewRequester(classesBring)) { ClassMultiPicker(d, draft.classIds) }
+
+                        // ---- Schedule
+                        SectionHeader("Schedule")
+                        Column(Modifier.bringIntoViewRequester(scheduleBring)) {
+                            QuizScheduleEditor(draft.opensAt, draft.closesAt, onOpensAt = { draft.opensAt = it }, onClosesAt = { draft.closesAt = it })
+                        }
+
+                        // ---- Questions
+                        SectionHeader("Questions", trailing = if (ordered.size > 1) ({
+                            val anyOpen = ordered.any { it.expanded }
+                            TextButton(onClick = { ordered.forEach { it.expanded = !anyOpen } }) { Text(if (anyOpen) "Fold all" else "Open all") }
+                        }) else null)
+                        Column(Modifier.bringIntoViewRequester(questionsBring)) {
+                            AiDraftCard(onClick = { openAiGenerator(selected) })
+                            draft.aiAdded?.let { n -> AiAddedNotice(vm, n, ordered) }
+                            if (ordered.isEmpty()) {
+                                Spacer(Modifier.height(Spacing.md))
+                                Text("No questions yet. Add them one at a time below, or let AI draft them for you.",
+                                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            } else {
+                                Spacer(Modifier.height(Spacing.md))
+                                QuestionsSummary(draft, ordered)
+                            }
+                            var number = 0
+                            val kindsUsed = ordered.map { it.kind }.distinct()
+                            val parts = if (draft.groupByType && kindsUsed.size > 1) ordered.groupBy { it.kind }.toList()
+                                else listOf(null to ordered)
+                            parts.forEachIndexed { pi, (kind, list) ->
+                                if (kind != null) PartHeader("Part ${listOf("I", "II", "III")[pi]} · ${kind.label}", list.size)
+                                list.forEach { q ->
+                                    number += 1
+                                    val n = number
+                                    androidx.compose.runtime.key(q) {
+                                        Spacer(Modifier.height(Spacing.sm))
+                                        QuestionCard(q, n, draft, onDuplicate = { reveal(draft.duplicate(q).bring) })
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(Spacing.lg))
+                            AddQuestionRow(enabled = draft.questions.size < 100) { kind -> reveal(draft.add(kind).bring) }
+                        }
+                        Spacer(Modifier.height(Spacing.xl))
                     }
-                    Spacer(Modifier.height(Spacing.md))
-                    PrimaryButton(
-                        text = when {
-                            vm.publishing -> "Publishing"
-                            draft.classIds.size > 1 -> "Publish to ${draft.classIds.size} classes (${questions.size} question${if (questions.size == 1) "" else "s"})"
-                            else -> "Publish quiz (${questions.size} question${if (questions.size == 1) "" else "s"})"
-                        },
-                        loading = vm.publishing,
-                        enabled = ready,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                        onClick = {
-                            vm.createQuiz(target ?: return@PrimaryButton, draft.classIds.mapNotNull { d.classById(it) }, title, graded,
-                                if (graded) minutes.toIntOrNull()?.takeIf { it > 0 } else null,
-                                draft.opensAt, draft.closesAt,
-                                ordered.map { it.toDraft() }, onDone = onBack)
+                }
+                // Hidden while typing, so the keyboard leaves room for the question being written.
+                if (!imeOpen) {
+                    PublishBar(
+                        draft = draft,
+                        problem = problem?.first,
+                        error = vm.publishError,
+                        publishing = vm.publishing,
+                        classes = draft.classIds.size,
+                        onShowProblem = { draft.showProblems = true; problem?.second?.invoke() },
+                        onPublish = {
+                            if (problem != null) {
+                                draft.showProblems = true
+                                problem.second()
+                            } else if (target != null) {
+                                vm.createQuiz(target, draft.classIds.mapNotNull { d.classById(it) }, draft.title, draft.graded,
+                                    if (draft.graded) draft.minutes.toIntOrNull()?.takeIf { it > 0 } else null,
+                                    draft.opensAt, draft.closesAt,
+                                    ordered.map { it.toDraft() }, onDone = onBack)
+                            }
                         },
                     )
-                    Spacer(Modifier.height(Spacing.xl))
                 }
             }
         }
     }
 }
 
+/** Small label above a control. */
 @Composable
-private fun QuestionEditor(q: DraftQuestion) {
-    val accent = if (q.fillBlank) com.forensim.app.core.designsystem.Accent.TEAL else com.forensim.app.core.designsystem.Accent.INDIGO
-    val c = accent.colors()
-    ForensimCard(borderColor = c.border) {
-        com.forensim.app.core.designsystem.AccentBar(accent, Modifier.padding(bottom = Spacing.sm))
-        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-            FilterChip(selected = !q.fillBlank, onClick = { q.fillBlank = false }, label = { Text("Multiple choice") },
-                leadingIcon = { Icon(Icons.Outlined.RadioButtonChecked, contentDescription = null, modifier = Modifier.size(16.dp)) })
-            FilterChip(selected = q.fillBlank, onClick = { q.fillBlank = true }, label = { Text("Fill in the blank") },
-                leadingIcon = { Icon(Icons.AutoMirrored.Outlined.ShortText, contentDescription = null, modifier = Modifier.size(16.dp)) })
+private fun FieldLabel(text: String) {
+    Text(text, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(bottom = Spacing.xs))
+}
+
+@Composable
+private fun Hint(text: String, modifier: Modifier = Modifier) {
+    Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = modifier.padding(top = Spacing.xs))
+}
+
+/** A neutral segmented control: one of a few options, the chosen one raised on a grey track. */
+@Composable
+internal fun Segmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
+    val cs = MaterialTheme.colorScheme
+    androidx.compose.material3.Surface(modifier.fillMaxWidth(), shape = androidx.compose.foundation.shape.CircleShape, color = cs.surfaceContainerHighest) {
+        Row(Modifier.padding(3.dp).selectableGroup()) {
+            options.forEachIndexed { i, label ->
+                val on = i == selected
+                androidx.compose.material3.Surface(
+                    selected = on, onClick = { onSelect(i) },
+                    shape = androidx.compose.foundation.shape.CircleShape,
+                    color = if (on) cs.surface else androidx.compose.ui.graphics.Color.Transparent,
+                    shadowElevation = if (on) 1.dp else 0.dp,
+                    modifier = Modifier.weight(1f).semantics { role = androidx.compose.ui.semantics.Role.RadioButton },
+                ) {
+                    Box(Modifier.fillMaxWidth().heightIn(min = 40.dp), contentAlignment = Alignment.Center) {
+                        Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1,
+                            color = if (on) cs.onSurface else cs.onSurfaceVariant)
+                    }
+                }
+            }
         }
-        Spacer(Modifier.height(Spacing.xs))
-        OutlinedTextField(q.prompt, { q.prompt = it }, label = { Text("Question") }, modifier = Modifier.fillMaxWidth(), minLines = 2,
-            placeholder = if (q.fillBlank) ({ Text("e.g. The ridge pattern found in most fingerprints is the ____.") }) else null)
-        Spacer(Modifier.height(Spacing.sm))
-        if (q.fillBlank) FillBlankAnswers(q) else ChoiceEditor(q)
-        OutlinedTextField(q.explanation, { q.explanation = it }, label = { Text("Explanation shown after answering (optional)") },
-            modifier = Modifier.fillMaxWidth(), minLines = 2)
     }
 }
 
-/** Counts per question type, the Part I / Part II switch and a short how-to. */
+/** Neutral filter chip: grey fill, dark outline and a check when chosen (colour is kept for meaning). */
 @Composable
-private fun QuestionsOverview(draft: QuizDraftViewModel) {
-    val mc = draft.questions.count { !it.fillBlank }
-    val fb = draft.questions.count { it.fillBlank }
-    SectionHeader("Questions")
-    com.forensim.app.core.designsystem.AccentCard(com.forensim.app.core.designsystem.Accent.INDIGO) {
-        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-            TypeCount("$mc", "Multiple choice", com.forensim.app.core.designsystem.Accent.INDIGO, Modifier.weight(1f))
-            TypeCount("$fb", "Fill in the blank", com.forensim.app.core.designsystem.Accent.TEAL, Modifier.weight(1f))
+private fun ChoiceChip(label: String, selected: Boolean, onClick: () -> Unit, icon: androidx.compose.ui.graphics.vector.ImageVector? = null) {
+    val cs = MaterialTheme.colorScheme
+    FilterChip(
+        selected = selected, onClick = onClick, label = { Text(label) },
+        leadingIcon = when {
+            selected -> ({ Icon(Icons.Outlined.Check, contentDescription = null, modifier = Modifier.size(16.dp)) })
+            icon != null -> ({ Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp)) })
+            else -> null
+        },
+        colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(
+            selectedContainerColor = cs.surfaceContainerHighest, selectedLabelColor = cs.onSurface, selectedLeadingIconColor = cs.onSurface,
+        ),
+        border = androidx.compose.material3.FilterChipDefaults.filterChipBorder(
+            enabled = true, selected = selected, selectedBorderColor = cs.onSurface, selectedBorderWidth = 1.5.dp,
+        ),
+    )
+}
+
+@Composable
+private fun TimeLimitPicker(draft: QuizDraftViewModel) {
+    val presets = listOf(10, 15, 30, 60)
+    val m = draft.minutes.toIntOrNull()?.takeIf { it > 0 }
+    val custom = draft.customTime || (m != null && m !in presets)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+        ChoiceChip("No limit", !custom && m == null, { draft.customTime = false; draft.minutes = "" })
+        presets.forEach { p -> ChoiceChip("$p min", !custom && m == p, { draft.customTime = false; draft.minutes = "$p" }) }
+        ChoiceChip("Custom", custom, { draft.customTime = true })
+    }
+    if (custom) {
+        OutlinedTextField(draft.minutes, { v -> draft.minutes = v.filter(Char::isDigit).take(3) }, label = { Text("Minutes") },
+            singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
+    }
+}
+
+/** Entry to the AI page, at the top of the questions. */
+@Composable
+private fun AiDraftCard(onClick: () -> Unit) {
+    ForensimCard(onClick = onClick) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.md)) {
+            IconTile(Icons.Outlined.AutoAwesome, size = 40.dp)
+            Column(Modifier.weight(1f)) {
+                Text("Generate questions with AI", style = MaterialTheme.typography.titleSmall)
+                Text("From a topic or a PDF. Multiple choice, true or false and fill in the blank.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Spacer(Modifier.height(Spacing.sm))
-        Row(verticalAlignment = Alignment.CenterVertically) {
+    }
+}
+
+/** "Check the AI questions" note, with the Play-policy report link for the AI draft. */
+@Composable
+private fun AiAddedNotice(vm: ProfessorViewModel, n: Int, ordered: List<DraftQuestion>) {
+    var reportingDraft by remember { mutableStateOf(false) }
+    var reportNotice by remember { mutableStateOf<String?>(null) }
+    Spacer(Modifier.height(Spacing.sm))
+    Banner("Added $n AI-drafted question${if (n == 1) "" else "s"}. Open each one to check the question, answer and explanation before publishing.", Tone.ATTENTION)
+    // Google Play AI-Generated Content policy: offensive or wrong AI output can be reported in the app.
+    TextButton(onClick = { reportingDraft = true }) { Text("Report a problem with the AI draft") }
+    reportNotice?.let { Banner(it, Tone.NEUTRAL) }
+    if (reportingDraft) {
+        com.forensim.app.feature.report.ReportDialog(
+            title = "Report the AI draft",
+            explanation = "Tell us what's wrong with the AI-generated questions. The current questions are sent to the administrators for review.",
+            reasons = com.forensim.app.feature.report.AI_REASONS,
+            onDismiss = { reportingDraft = false },
+            onSubmit = { reason, details ->
+                reportingDraft = false
+                val excerpt = ordered.mapIndexed { i, q ->
+                    "${i + 1}. [${q.kind.label}] ${q.prompt}\n" + when (q.kind) {
+                        QKind.FILL_BLANK -> "  Answer: " + q.answers.filter { it.isNotBlank() }.joinToString(" / ")
+                        QKind.TRUE_FALSE -> "  Answer: " + (q.answerSummary ?: "-")
+                        QKind.CHOICE -> q.options.mapIndexed { j, o -> "  ${if (j == q.correct) "*" else "-"} $o" }.joinToString("\n")
+                    }
+                }.joinToString("\n")
+                vm.reportAiDraft(reason, details, excerpt) { reportNotice = it }
+            },
+        )
+    }
+}
+
+/** How many questions of each kind, and the switch that groups them into parts. */
+@Composable
+private fun QuestionsSummary(draft: QuizDraftViewModel, ordered: List<DraftQuestion>) {
+    val counts = QKind.entries.mapNotNull { k -> ordered.count { it.kind == k }.takeIf { it > 0 }?.let { "$it ${k.label.lowercase()}" } }
+    val done = ordered.count { it.complete }
+    Text("${ordered.size} question${if (ordered.size == 1) "" else "s"} · ${counts.joinToString(", ")}",
+        style = MaterialTheme.typography.bodyMedium)
+    Text(if (done == ordered.size) "All questions are complete." else "$done of ${ordered.size} complete.",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (ordered.map { it.kind }.distinct().size > 1) {
+        Row(Modifier.fillMaxWidth().padding(top = Spacing.xs)
+            .toggleable(draft.groupByType, role = androidx.compose.ui.semantics.Role.Switch) { draft.groupByType = it },
+            verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Group by question type", style = MaterialTheme.typography.titleSmall)
-                Text(if (draft.groupByType) "Students answer Part I (multiple choice) first, then Part II (fill in the blank)."
+                Text(if (draft.groupByType) "Students answer the parts in order: multiple choice, true or false, then fill in the blank."
                     else "Questions stay in the order you add them.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            androidx.compose.material3.Switch(checked = draft.groupByType, onCheckedChange = { draft.groupByType = it })
+            androidx.compose.material3.Switch(checked = draft.groupByType, onCheckedChange = null)
         }
     }
 }
 
 @Composable
-private fun TypeCount(value: String, label: String, accent: com.forensim.app.core.designsystem.Accent, modifier: Modifier = Modifier) {
-    val c = accent.colors()
-    androidx.compose.material3.Surface(modifier, shape = MaterialTheme.shapes.medium, color = c.container) {
-        Column(Modifier.padding(horizontal = Spacing.sm, vertical = 10.dp)) {
-            Text(value, style = MaterialTheme.typography.headlineSmall, color = c.content)
-            Text(label, style = MaterialTheme.typography.labelMedium, color = c.content, maxLines = 1)
+private fun PartHeader(title: String, count: Int) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(top = Spacing.md)) {
+        Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f).semantics { heading() })
+        com.forensim.app.core.designsystem.NeutralChip("$count question${if (count == 1) "" else "s"}")
+    }
+}
+
+/** One question: a header that folds and unfolds it, and the editor for its type. */
+@Composable
+private fun QuestionCard(q: DraftQuestion, n: Int, draft: QuizDraftViewModel, onDuplicate: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val problem = q.problem
+    val flagged = draft.showProblems && problem != null
+    ForensimCard(
+        modifier = Modifier.bringIntoViewRequester(q.bring),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+        borderColor = if (flagged) cs.error else cs.outlineVariant,
+    ) {
+        Row(
+            Modifier.fillMaxWidth()
+                .clickable(onClickLabel = if (q.expanded) "Fold question $n" else "Open question $n") { q.expanded = !q.expanded }
+                .padding(start = Spacing.md, end = Spacing.xs, top = Spacing.sm, bottom = Spacing.sm),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            QuestionNumber(n, done = problem == null)
+            Spacer(Modifier.width(Spacing.sm))
+            Column(Modifier.weight(1f)) {
+                Text(q.kind.label, style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                if (!q.expanded) {
+                    Text(q.prompt.ifBlank { "No question written yet" }, style = MaterialTheme.typography.bodyMedium, maxLines = 2,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        color = if (q.prompt.isBlank()) cs.onSurfaceVariant else cs.onSurface)
+                    q.answerSummary?.let {
+                        Text("Answer: $it", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    }
+                }
+                if (flagged && problem != null) {
+                    Text(problem.replaceFirstChar { it.uppercase() } + ".", style = MaterialTheme.typography.bodySmall, color = cs.error)
+                }
+            }
+            QuestionMenu(q, n, draft, onDuplicate)
+            Icon(if (q.expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, contentDescription = null,
+                tint = cs.onSurfaceVariant, modifier = Modifier.padding(end = Spacing.xs))
+        }
+        androidx.compose.animation.AnimatedVisibility(q.expanded) {
+            Column(Modifier.padding(start = Spacing.md, end = Spacing.md, bottom = Spacing.md)) {
+                androidx.compose.material3.HorizontalDivider(color = cs.outlineVariant, modifier = Modifier.padding(bottom = Spacing.md))
+                QuestionEditor(q, draft.showProblems)
+            }
+        }
+    }
+}
+
+/** The question's number; a green check once the question is complete. */
+@Composable
+private fun QuestionNumber(n: Int, done: Boolean) {
+    val fx = com.forensim.app.core.designsystem.ForensimTheme.colors
+    Box(Modifier.size(30.dp).background(if (done) fx.successContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+        androidx.compose.foundation.shape.CircleShape)
+        .semantics { contentDescription = if (done) "Question $n, complete" else "Question $n, not finished" },
+        contentAlignment = Alignment.Center) {
+        if (done) Icon(Icons.Outlined.Check, contentDescription = null, tint = fx.onSuccessContainer, modifier = Modifier.size(16.dp))
+        else Text("$n", style = MaterialTheme.typography.labelLarge)
+    }
+}
+
+@Composable
+private fun QuestionMenu(q: DraftQuestion, n: Int, draft: QuizDraftViewModel, onDuplicate: () -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { open = true }) { Icon(Icons.Outlined.MoreVert, contentDescription = "Options for question $n") }
+        androidx.compose.material3.DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            androidx.compose.material3.DropdownMenuItem(text = { Text("Duplicate") }, onClick = { open = false; onDuplicate() },
+                leadingIcon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) })
+            androidx.compose.material3.DropdownMenuItem(text = { Text("Move up") }, onClick = { open = false; draft.move(q, -1) },
+                enabled = draft.canMove(q, -1), leadingIcon = { Icon(Icons.Outlined.ArrowUpward, contentDescription = null) })
+            androidx.compose.material3.DropdownMenuItem(text = { Text("Move down") }, onClick = { open = false; draft.move(q, 1) },
+                enabled = draft.canMove(q, 1), leadingIcon = { Icon(Icons.Outlined.ArrowDownward, contentDescription = null) })
+            androidx.compose.material3.HorizontalDivider()
+            androidx.compose.material3.DropdownMenuItem(text = { Text("Delete") }, onClick = { open = false; draft.remove(q) },
+                leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null) })
         }
     }
 }
 
 @Composable
-private fun PartHeader(title: String, count: Int, fill: Boolean) {
-    val accent = if (fill) com.forensim.app.core.designsystem.Accent.TEAL else com.forensim.app.core.designsystem.Accent.INDIGO
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
-        modifier = Modifier.padding(top = Spacing.sm)) {
-        com.forensim.app.core.designsystem.AccentIconTile(if (fill) Icons.AutoMirrored.Outlined.ShortText else Icons.Outlined.RadioButtonChecked, accent, size = 32.dp)
-        Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-        com.forensim.app.core.designsystem.AccentChip("$count question${if (count == 1) "" else "s"}", accent)
+private fun QuestionEditor(q: DraftQuestion, showProblems: Boolean) {
+    FieldLabel("Question type")
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+        QKind.entries.forEach { k -> ChoiceChip(k.label, q.kind == k, { q.kind = k }, icon = k.icon) }
+    }
+    Spacer(Modifier.height(Spacing.sm))
+    val (label, example) = when (q.kind) {
+        QKind.CHOICE -> "Question" to "e.g. Which fingerprint pattern is the most common?"
+        QKind.TRUE_FALSE -> "Statement" to "e.g. Fingerprints are formed before birth."
+        QKind.FILL_BLANK -> "Sentence with a blank" to "e.g. The most common fingerprint pattern is the ____."
+    }
+    OutlinedTextField(q.prompt, { q.prompt = it.take(1000) }, label = { Text(label) }, placeholder = { Text(example) },
+        isError = showProblems && q.prompt.isBlank(), modifier = Modifier.fillMaxWidth(), minLines = 2)
+    if (q.kind == QKind.FILL_BLANK && !q.prompt.contains("___")) {
+        TextButton(onClick = { q.prompt = q.prompt.trimEnd().let { if (it.isEmpty()) "____" else "$it ____" } }) {
+            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(Spacing.xs))
+            Text("Insert blank (____)")
+        }
+    }
+    Spacer(Modifier.height(Spacing.md))
+    when (q.kind) {
+        QKind.CHOICE -> ChoiceEditor(q)
+        QKind.TRUE_FALSE -> TrueFalseEditor(q)
+        QKind.FILL_BLANK -> FillBlankAnswers(q)
+    }
+    Spacer(Modifier.height(Spacing.sm))
+    if (q.showExplanation || q.explanation.isNotBlank()) {
+        OutlinedTextField(q.explanation, { q.explanation = it.take(1000) }, label = { Text("Explanation (optional)") },
+            placeholder = { Text("Shown to students after they answer") }, modifier = Modifier.fillMaxWidth(), minLines = 2)
+    } else {
+        TextButton(onClick = { q.showExplanation = true }) {
+            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(Spacing.xs))
+            Text("Add an explanation (optional)")
+        }
+    }
+}
+
+/** "Add a question" buttons, one per type. */
+@Composable
+private fun AddQuestionRow(enabled: Boolean, onAdd: (QKind) -> Unit) {
+    FieldLabel("Add a question")
+    Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs), modifier = Modifier.height(androidx.compose.foundation.layout.IntrinsicSize.Min)) {
+        QKind.entries.forEach { k ->
+            OutlinedButton(onClick = { onAdd(k) }, enabled = enabled, shape = MaterialTheme.shapes.medium,
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 10.dp),
+                modifier = Modifier.weight(1f).fillMaxHeight().heightIn(min = 64.dp)) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(k.icon, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.height(4.dp))
+                    Text(k.label, style = MaterialTheme.typography.labelMedium, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                }
+            }
+        }
+    }
+}
+
+/** Fixed bar under the page: what's left to do (tap to go there) and the Publish button. */
+@Composable
+private fun PublishBar(
+    draft: QuizDraftViewModel, problem: String?, error: String?, publishing: Boolean, classes: Int,
+    onShowProblem: () -> Unit, onPublish: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    androidx.compose.material3.Surface(color = cs.surface, shadowElevation = 6.dp) {
+        Column {
+            androidx.compose.material3.HorizontalDivider(color = cs.outlineVariant)
+            draft.removed?.let { removed ->
+                // Undo stays for a few seconds after a delete.
+                androidx.compose.runtime.LaunchedEffect(removed) {
+                    kotlinx.coroutines.delay(6_000)
+                    if (draft.removed === removed) draft.removed = null
+                }
+                Row(Modifier.fillMaxWidth().padding(start = Spacing.md, end = Spacing.xs), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Question deleted", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    TextButton(onClick = draft::undoRemove) { Text("Undo") }
+                }
+                androidx.compose.material3.HorizontalDivider(color = cs.outlineVariant)
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal = Spacing.md, vertical = Spacing.sm), verticalAlignment = Alignment.CenterVertically) {
+                val n = draft.questions.size
+                Column(Modifier.weight(1f).then(if (problem != null) Modifier.clickable(onClickLabel = "Show what's missing", onClick = onShowProblem) else Modifier)) {
+                    Text(when {
+                        n == 0 -> "No questions"
+                        classes > 1 -> "$n question${if (n == 1) "" else "s"} · $classes classes"
+                        else -> "$n question${if (n == 1) "" else "s"}"
+                    }, style = MaterialTheme.typography.titleSmall)
+                    Text(error ?: problem ?: "Ready to publish",
+                        style = MaterialTheme.typography.bodySmall, maxLines = 2,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        color = when {
+                            error != null || (problem != null && draft.showProblems) -> cs.error
+                            problem == null -> com.forensim.app.core.designsystem.ForensimTheme.colors.success
+                            else -> cs.onSurfaceVariant
+                        })
+                }
+                Spacer(Modifier.width(Spacing.sm))
+                PrimaryButton(text = if (publishing) "Publishing" else "Publish", loading = publishing, onClick = onPublish)
+            }
+        }
     }
 }
 
@@ -498,7 +901,7 @@ private fun PartHeader(title: String, count: Int, fill: Boolean) {
 @Composable
 internal fun ClassMultiPicker(d: TeachingData, selected: MutableList<String>) {
     SectionHeader("Classes", trailing = if (selected.isNotEmpty()) ({
-        com.forensim.app.core.designsystem.AccentChip("${selected.size} selected", com.forensim.app.core.designsystem.Accent.VIOLET)
+        com.forensim.app.core.designsystem.NeutralChip("${selected.size} selected")
     }) else null)
     if (d.classes.isEmpty()) {
         Banner("Create a subject class first (Classes tab). Quizzes always belong to your classes.", Tone.ATTENTION)
@@ -513,7 +916,7 @@ internal fun ClassMultiPicker(d: TeachingData, selected: MutableList<String>) {
             if (gi > 0) androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Row(Modifier.fillMaxWidth().padding(start = Spacing.md, end = Spacing.xs, top = Spacing.xs), verticalAlignment = Alignment.CenterVertically) {
                 Text(m?.let { "${it.position}. ${it.title}" } ?: "Other", style = MaterialTheme.typography.labelLarge,
-                    color = com.forensim.app.core.designsystem.Accent.of(m?.slug ?: "").colors().content, modifier = Modifier.weight(1f))
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
                 if (group.size > 1) {
                     val all = group.all { it.id in selected }
                     TextButton(onClick = {
@@ -525,7 +928,7 @@ internal fun ClassMultiPicker(d: TeachingData, selected: MutableList<String>) {
             group.forEach { k ->
                 val on = k.id in selected
                 Row(Modifier.fillMaxWidth()
-                    .androidxToggleable(on) { if (on) selected.remove(k.id) else selected.add(k.id) }
+                    .toggleable(value = on, role = androidx.compose.ui.semantics.Role.Checkbox) { if (on) selected.remove(k.id) else selected.add(k.id) }
                     .padding(horizontal = Spacing.sm, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     androidx.compose.material3.Checkbox(checked = on, onCheckedChange = null)
@@ -537,7 +940,7 @@ internal fun ClassMultiPicker(d: TeachingData, selected: MutableList<String>) {
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (selected.firstOrNull() == k.id && selected.size > 1) {
-                        com.forensim.app.core.designsystem.AccentChip("Home", com.forensim.app.core.designsystem.Accent.VIOLET)
+                        com.forensim.app.core.designsystem.NeutralChip("Home")
                     }
                 }
             }
@@ -545,17 +948,22 @@ internal fun ClassMultiPicker(d: TeachingData, selected: MutableList<String>) {
     }
 }
 
-private fun Modifier.androidxToggleable(value: Boolean, onToggle: () -> Unit): Modifier =
-    this.then(Modifier.toggleable(value = value, role = androidx.compose.ui.semantics.Role.Checkbox, onValueChange = { onToggle() }))
-
 @Composable
 private fun ChoiceEditor(q: DraftQuestion) {
-    Text("Choices — select the correct one", style = MaterialTheme.typography.labelLarge)
+    val success = com.forensim.app.core.designsystem.ForensimTheme.colors.success
+    FieldLabel("Choices")
+    Text("Tap the circle beside the correct answer.", style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Spacer(Modifier.height(Spacing.xs))
     q.options.forEachIndexed { oi, text ->
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            RadioButton(selected = q.correct == oi, onClick = { q.correct = oi },
-                modifier = Modifier.semantics { contentDescription = "Mark choice ${oi + 1} correct" })
-            OutlinedTextField(text, { q.options[oi] = it }, label = { Text("Choice ${oi + 1}") }, singleLine = true,
+        val letter = 'A' + oi
+        val right = q.correct == oi
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = Spacing.xs)) {
+            RadioButton(selected = right, onClick = { q.correct = oi },
+                colors = androidx.compose.material3.RadioButtonDefaults.colors(selectedColor = success),
+                modifier = Modifier.semantics { contentDescription = "Mark choice $letter correct" })
+            OutlinedTextField(text, { q.options[oi] = it.take(300) },
+                label = { Text(if (right) "Choice $letter · correct answer" else "Choice $letter") }, singleLine = true,
                 modifier = Modifier.weight(1f))
             if (q.options.size > 2) {
                 IconButton(onClick = {
@@ -565,24 +973,54 @@ private fun ChoiceEditor(q: DraftQuestion) {
                         q.correct > oi -> q.correct - 1
                         else -> q.correct
                     }
-                }) { Icon(Icons.Outlined.Close, contentDescription = "Remove choice ${oi + 1}") }
+                }) { Icon(Icons.Outlined.Close, contentDescription = "Remove choice $letter") }
             }
         }
     }
     if (q.options.size < 6) {
         TextButton(onClick = { q.options.add("") }) {
-            Icon(Icons.Outlined.Add, contentDescription = null)
+            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(Spacing.xs))
             Text("Add choice")
         }
     }
 }
 
+/** True or false: two large buttons; the correct one is marked green with a check. */
+@Composable
+private fun TrueFalseEditor(q: DraftQuestion) {
+    val cs = MaterialTheme.colorScheme
+    val fx = com.forensim.app.core.designsystem.ForensimTheme.colors
+    FieldLabel("Correct answer")
+    Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm), modifier = Modifier.selectableGroup()) {
+        listOf("True", "False").forEachIndexed { i, label ->
+            val on = q.truth == i
+            androidx.compose.material3.Surface(
+                selected = on, onClick = { q.truth = i },
+                shape = MaterialTheme.shapes.medium,
+                color = if (on) fx.successContainer else cs.surface,
+                border = androidx.compose.foundation.BorderStroke(if (on) 2.dp else 1.dp, if (on) fx.success else cs.outlineVariant),
+                modifier = Modifier.weight(1f).semantics { role = androidx.compose.ui.semantics.Role.RadioButton },
+            ) {
+                Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                    if (on) {
+                        Icon(Icons.Outlined.Check, contentDescription = null, tint = fx.success, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(Spacing.xs))
+                    }
+                    Text(label, style = MaterialTheme.typography.titleMedium, color = if (on) fx.onSuccessContainer else cs.onSurface)
+                }
+            }
+        }
+    }
+    Text("Students see the statement and choose True or False.", style = MaterialTheme.typography.bodySmall,
+        color = cs.onSurfaceVariant, modifier = Modifier.padding(top = Spacing.xs))
+}
+
 /** Accepted answers for a fill-in-the-blank question: the first is the main one, the rest alternatives. */
 @Composable
 private fun FillBlankAnswers(q: DraftQuestion) {
-    Text("Correct answer", style = MaterialTheme.typography.labelLarge)
-    Text("Students type their answer. Capital letters and extra spaces don't matter. Add other spellings or wordings that should also count.",
+    FieldLabel("Correct answer")
+    Text("Students type the missing word. Capital letters and extra spaces don't matter. Add other spellings or wordings that should also count.",
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     Spacer(Modifier.height(Spacing.xs))
     q.answers.forEachIndexed { ai, text ->
@@ -599,7 +1037,7 @@ private fun FillBlankAnswers(q: DraftQuestion) {
     }
     if (q.answers.size < 10) {
         TextButton(onClick = { q.answers.add("") }) {
-            Icon(Icons.Outlined.Add, contentDescription = null)
+            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(Spacing.xs))
             Text("Add another accepted answer")
         }
@@ -635,20 +1073,21 @@ fun AiQuizScreen(vm: ProfessorViewModel, classId: String?, onBack: () -> Unit) {
     }
 }
 
+private const val AI_MAX_QUESTIONS = 20
+private const val AI_MIN_QUESTIONS = 3
+
 @Composable
 private fun AiQuizGenerator(vm: ProfessorViewModel, subjectHint: String?, onDraft: (com.forensim.app.core.data.GeneratedQuiz) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var fromPdf by rememberSaveable { mutableStateOf(false) }
     var topic by rememberSaveable { mutableStateOf("") }
-    var count by rememberSaveable { mutableIntStateOf(10) }
-    var difficulty by rememberSaveable { mutableStateOf("medium") }
-    /** "choice", "fill_blank" or "mixed". */
-    var types by rememberSaveable { mutableStateOf("mixed") }
-    /** Mixed: how many of the questions are fill in the blank (half by default). */
-    var fillCount by rememberSaveable { mutableIntStateOf(5) }
-    val fillChoices = remember(count) { listOf(count / 4, count / 2, count * 3 / 4).map { it.coerceIn(1, count - 1) }.distinct() }
-    if (types == "mixed" && fillCount !in fillChoices) fillCount = count / 2
+    var difficulty by rememberSaveable { mutableIntStateOf(1) }
+    // How many of each kind; 3-20 in total.
+    var choice by rememberSaveable { mutableIntStateOf(5) }
+    var trueFalse by rememberSaveable { mutableIntStateOf(3) }
+    var fillBlank by rememberSaveable { mutableIntStateOf(2) }
+    val total = choice + trueFalse + fillBlank
     var pdfUri by rememberSaveable { mutableStateOf<String?>(null) }
     var pdfName by rememberSaveable { mutableStateOf("") }
     var reading by remember { mutableStateOf(false) }
@@ -662,94 +1101,102 @@ private fun AiQuizGenerator(vm: ProfessorViewModel, subjectHint: String?, onDraf
         pdfUri = uri.toString(); localError = null
     }
     val busy = reading || vm.generating
-    val ready = !busy && if (fromPdf) pdfUri != null else topic.trim().length >= 3
+    val sourceReady = if (fromPdf) pdfUri != null else topic.trim().length >= 3
+    val ready = !busy && sourceReady && total in AI_MIN_QUESTIONS..AI_MAX_QUESTIONS
 
-    SectionHeader("Source")
-    ForensimCard {
-        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-            FilterChip(selected = !fromPdf, onClick = { fromPdf = false; localError = null }, label = { Text("From a topic") })
-            FilterChip(selected = fromPdf, onClick = { fromPdf = true; localError = null }, label = { Text("From a PDF") })
+    SectionHeader("Source", topPadding = Spacing.md)
+    Segmented(listOf("From a topic", "From a PDF"), if (fromPdf) 1 else 0, { fromPdf = it == 1; localError = null })
+    Spacer(Modifier.height(Spacing.sm))
+    if (fromPdf) {
+        ForensimCard(onClick = { picker.launch(arrayOf("application/pdf")) }) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.md)) {
+                IconTile(Icons.Outlined.PictureAsPdf, size = 40.dp)
+                Column(Modifier.weight(1f)) {
+                    Text(if (pdfUri == null) "Choose a PDF" else pdfName, style = MaterialTheme.typography.titleSmall)
+                    Text(if (pdfUri == null) "Text PDFs work best. The first 60 pages are used." else "Tap to choose another",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
         }
         Spacer(Modifier.height(Spacing.sm))
-        if (fromPdf) {
-            ForensimCard(onClick = { picker.launch(arrayOf("application/pdf")) }) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.md)) {
-                    IconTile(Icons.Outlined.PictureAsPdf, size = 40.dp)
-                    Column(Modifier.weight(1f)) {
-                        Text(if (pdfUri == null) "Choose a PDF" else pdfName, style = MaterialTheme.typography.titleSmall)
-                        Text(if (pdfUri == null) "Text PDFs work best. The first 60 pages are used." else "Tap to change",
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        OutlinedTextField(topic, { topic = it.take(600) }, label = { Text("Focus (optional)") },
+            placeholder = { Text("e.g. only chapter 2, chain of custody") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+    } else {
+        OutlinedTextField(topic, { topic = it.take(600) }, label = { Text("Topic or instructions") },
+            placeholder = { Text(subjectHint?.let { "e.g. key concepts of $it" } ?: "e.g. fingerprint ridge patterns") },
+            minLines = 2, modifier = Modifier.fillMaxWidth())
+    }
+
+    SectionHeader("Questions", trailing = { com.forensim.app.core.designsystem.NeutralChip("$total of $AI_MAX_QUESTIONS") })
+    ForensimCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = Spacing.md, vertical = Spacing.xs)) {
+        val room = AI_MAX_QUESTIONS - total
+        CountRow(QKind.CHOICE, "Four choices, one correct", choice, room) { choice = it }
+        androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        CountRow(QKind.TRUE_FALSE, "A statement to mark true or false", trueFalse, room) { trueFalse = it }
+        androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        CountRow(QKind.FILL_BLANK, "Students type the missing word", fillBlank, room) { fillBlank = it }
+    }
+    Hint(if (total < AI_MIN_QUESTIONS) "Choose at least $AI_MIN_QUESTIONS questions."
+        else "If the AI can't write enough of one type, the other types you chose fill the gap.")
+
+    SectionHeader("Difficulty")
+    Segmented(listOf("Easy", "Medium", "Hard"), difficulty, { difficulty = it })
+
+    (localError ?: vm.generateError)?.let { Spacer(Modifier.height(Spacing.md)); Banner(it, Tone.ERROR) }
+    Spacer(Modifier.height(Spacing.lg))
+    PrimaryButton(
+        text = when {
+            reading -> "Reading PDF"
+            vm.generating -> "Generating"
+            else -> "Generate $total question${if (total == 1) "" else "s"}"
+        },
+        loading = busy,
+        enabled = ready,
+        modifier = Modifier.fillMaxWidth(),
+        onClick = {
+            localError = null; vm.generateError = null
+            val mix = com.forensim.app.core.data.QuestionMix(choice, trueFalse, fillBlank)
+            val level = listOf("easy", "medium", "hard")[difficulty]
+            if (!fromPdf) {
+                vm.generateQuiz(topic, null, mix, level, onDraft)
+            } else {
+                val uri = Uri.parse(pdfUri ?: return@PrimaryButton)
+                scope.launch {
+                    reading = true
+                    val text = try {
+                        extractPdfText(context, uri).text
+                    } catch (e: PdfTextException) {
+                        localError = e.message; null
+                    } catch (e: Exception) {
+                        localError = "Couldn't read that PDF."; null
+                    } finally {
+                        reading = false
                     }
+                    if (text != null) vm.generateQuiz(topic.ifBlank { null }, text, mix, level, onDraft)
                 }
             }
-            Spacer(Modifier.height(Spacing.xs))
-            OutlinedTextField(topic, { topic = it.take(600) }, label = { Text("Focus (optional)") },
-                placeholder = { Text("e.g. only chapter 2, chain of custody") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-        } else {
-            OutlinedTextField(topic, { topic = it.take(600) }, label = { Text("Topic or instructions") },
-                placeholder = { Text(subjectHint?.let { "e.g. key concepts of $it" } ?: "e.g. fingerprint ridge patterns") },
-                minLines = 2, modifier = Modifier.fillMaxWidth())
+        },
+    )
+    if (vm.generating) Hint("This can take up to a minute. You can go back to your quiz; the questions are added when they're ready.")
+}
+
+/** One question type with a − n + stepper. [room] is how many more fit in the quiz. */
+@Composable
+private fun CountRow(kind: QKind, description: String, value: Int, room: Int, onChange: (Int) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(vertical = Spacing.xs), verticalAlignment = Alignment.CenterVertically) {
+        Icon(kind.icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(Spacing.sm))
+        Column(Modifier.weight(1f)) {
+            Text(kind.label, style = MaterialTheme.typography.titleSmall)
+            Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Spacer(Modifier.height(Spacing.sm))
-        Text("Questions", style = MaterialTheme.typography.labelLarge)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-            listOf(5, 10, 15, 20).forEach { n -> FilterChip(selected = count == n, onClick = { count = n }, label = { Text("$n") }) }
+        IconButton(onClick = { onChange(value - 1) }, enabled = value > 0) {
+            Icon(Icons.Outlined.Remove, contentDescription = "Fewer ${kind.label.lowercase()} questions")
         }
-        Text("Question types", style = MaterialTheme.typography.labelLarge)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-            listOf("mixed" to "Mixed", "choice" to "Multiple choice", "fill_blank" to "Fill in the blank").forEach { (key, label) ->
-                FilterChip(selected = types == key, onClick = { types = key }, label = { Text(label) })
-            }
+        Text("$value", style = MaterialTheme.typography.titleMedium, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            modifier = Modifier.width(28.dp).semantics { contentDescription = "$value ${kind.label.lowercase()}" })
+        IconButton(onClick = { onChange(value + 1) }, enabled = room > 0) {
+            Icon(Icons.Outlined.Add, contentDescription = "More ${kind.label.lowercase()} questions")
         }
-        if (types == "mixed") {
-            Text("Fill-in-the-blank questions", style = MaterialTheme.typography.labelLarge)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-                fillChoices.forEach { n ->
-                    FilterChip(selected = fillCount == n, onClick = { fillCount = n },
-                        label = { Text(if (n * 2 == count) "$n (half)" else "$n") })
-                }
-            }
-            Text("${count - fillCount} multiple choice + $fillCount fill in the blank. If the AI can't write enough of one kind, the other kind fills the gap.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Text("Difficulty", style = MaterialTheme.typography.labelLarge)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-            listOf("easy" to "Easy", "medium" to "Medium", "hard" to "Hard").forEach { (key, label) ->
-                FilterChip(selected = difficulty == key, onClick = { difficulty = key }, label = { Text(label) })
-            }
-        }
-        (localError ?: vm.generateError)?.let { Spacer(Modifier.height(Spacing.sm)); Banner(it, Tone.ERROR) }
-        Spacer(Modifier.height(Spacing.md))
-        PrimaryButton(
-            text = when {
-                reading -> "Reading PDF"
-                vm.generating -> "Generating, up to a minute"
-                else -> "Generate $count questions"
-            },
-            loading = busy,
-            enabled = ready,
-            modifier = Modifier.fillMaxWidth(),
-            onClick = {
-                localError = null; vm.generateError = null
-                if (!fromPdf) {
-                    vm.generateQuiz(topic, null, count, difficulty, types, fillCount.takeIf { types == "mixed" }, onDraft)
-                } else {
-                    val uri = Uri.parse(pdfUri ?: return@PrimaryButton)
-                    scope.launch {
-                        reading = true
-                        val text = try {
-                            extractPdfText(context, uri).text
-                        } catch (e: PdfTextException) {
-                            localError = e.message; null
-                        } catch (e: Exception) {
-                            localError = "Couldn't read that PDF."; null
-                        } finally {
-                            reading = false
-                        }
-                        if (text != null) vm.generateQuiz(topic.ifBlank { null }, text, count, difficulty, types, fillCount.takeIf { types == "mixed" }, onDraft)
-                    }
-                }
-            },
-        )
     }
 }
