@@ -158,13 +158,46 @@ fun HomeHeader(
     }
 }
 
-/** Renders loading / error / content consistently (plan section 10.2: no silent failures). */
+/**
+ * Renders loading / error / content consistently (plan section 10.2: no silent failures).
+ * Ready content can be pulled down to reload it ([onRetry]); [modifier] (the scaffold padding)
+ * places the refresh spinner below the top bar.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun <T> LoadContent(state: Load<T>, onRetry: () -> Unit, modifier: Modifier = Modifier, content: @Composable (T, Boolean) -> Unit) {
     when (state) {
         Load.Loading -> LoadingState(modifier)
         is Load.Error -> ErrorState(state.message, onRetry, modifier)
-        is Load.Ready -> content(state.data, state.fromCache)
+        is Load.Ready -> {
+            // Screens reload in the background and keep their data on screen, so the spinner shows
+            // until the new data lands (min 0.6 s so it reads as a refresh, max 2.5 s if nothing changed).
+            var refreshing by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+            var pulledAt by androidx.compose.runtime.remember { androidx.compose.runtime.mutableLongStateOf(0L) }
+            val pullState = androidx.compose.material3.pulltorefresh.rememberPullToRefreshState()
+            androidx.compose.runtime.LaunchedEffect(state) {
+                if (refreshing) {
+                    kotlinx.coroutines.delay((600 - (System.currentTimeMillis() - pulledAt)).coerceAtLeast(0))
+                    refreshing = false
+                }
+            }
+            androidx.compose.runtime.LaunchedEffect(refreshing) {
+                if (refreshing) { kotlinx.coroutines.delay(2_500); refreshing = false }
+            }
+            androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+                isRefreshing = refreshing,
+                onRefresh = { pulledAt = System.currentTimeMillis(); refreshing = true; onRetry() },
+                state = pullState,
+                modifier = Modifier.fillMaxSize(),
+                indicator = {
+                    androidx.compose.material3.pulltorefresh.PullToRefreshDefaults.Indicator(
+                        state = pullState,
+                        isRefreshing = refreshing,
+                        modifier = modifier.align(Alignment.TopCenter),
+                    )
+                },
+            ) { content(state.data, state.fromCache) }
+        }
     }
 }
 

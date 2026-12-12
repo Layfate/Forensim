@@ -97,6 +97,8 @@ class CatalogViewModel(private val c: AppContainer) : ViewModel() {
 
     init {
         load()
+        // A class joined on another tab (Home, first-run setup) appears here at once.
+        viewModelScope.launch { c.learning.classesChanged.collect { load() } }
         // A lesson marked complete on another screen (e.g. the lesson page) ticks here at once.
         viewModelScope.launch {
             c.learning.completedLessons.collect { done ->
@@ -175,7 +177,7 @@ class CatalogViewModel(private val c: AppContainer) : ViewModel() {
                 val joined = runCatching { c.learning.mySubjectClasses().value }.getOrNull()?.firstOrNull { it.classId == enrollment.classId }
                 messageIsError = false
                 message = com.forensim.app.feature.classes.ClassCodes.joinedMessage(enrollment.status, joined)
-                load(); onJoined()
+                onJoined()  // the list reloads through c.learning.classesChanged
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 joinError = com.forensim.app.feature.classes.ClassCodes.joinError(e, clean)

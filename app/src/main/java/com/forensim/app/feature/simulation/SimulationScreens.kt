@@ -173,7 +173,19 @@ fun ScenarioListScreen(
     // The finished case whose feedback is open.
     var feedbackFor by remember { mutableStateOf<com.forensim.app.core.model.MyCase?>(null) }
     feedbackFor?.let { k -> CaseFeedbackDialog(k) { feedbackFor = null } }
+    // Once all three training parts are done the Training section is gone; the Tutorial button
+    // (left of Controls) lets the student replay any part whenever they want.
+    var showTutorial by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    val trainingFinished = !professor && (vm.state as? Load.Ready)?.data?.training
+        ?.containsAll(com.forensim.app.engine.TrainingPart.entries.map { it.number }) == true
+    if (showTutorial && trainingFinished) TutorialSheet(
+        onDismiss = { showTutorial = false },
+        onPlay = { part -> showTutorial = false; openScenario(SimSource.training(part.number)) },
+    )
     ScreenScaffold(title = stringResource(R.string.title_simulate), actions = {
+        if (trainingFinished) IconButton(onClick = { showTutorial = true }) {
+            Icon(Icons.Outlined.School, contentDescription = stringResource(R.string.tutorial))
+        }
         IconButton(onClick = openControls) { Icon(Icons.Outlined.Tune, contentDescription = stringResource(R.string.control_settings)) }
     }) { padding ->
         LoadContent(vm.state, vm::load, Modifier.padding(padding)) { home, fromCache ->
@@ -475,6 +487,37 @@ private fun TrainingCard(part: com.forensim.app.engine.TrainingPart, unlocked: B
         },
         onClick = if (unlocked) onOpen else null,
     )
+}
+
+/** Tutorial button sheet: replay any of the three training parts after training is complete. */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun TutorialSheet(onDismiss: () -> Unit, onPlay: (com.forensim.app.engine.TrainingPart) -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = Spacing.md).padding(bottom = Spacing.lg)) {
+            Text(stringResource(R.string.tutorial), style = MaterialTheme.typography.titleLarge)
+            Text("Play any training part again to brush up. You've already finished training, so replaying won't change your progress.",
+                style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
+                modifier = Modifier.padding(top = Spacing.xs, bottom = Spacing.md))
+            com.forensim.app.engine.TrainingPart.entries.forEach { part ->
+                BigCard(
+                    icon = Icons.Outlined.School,
+                    eyebrow = "Part ${part.number}",
+                    title = part.title,
+                    subtitle = part.summary,
+                    status = "Replay" to Tone.PRIMARY,
+                    badge = {
+                        Box(Modifier.size(52.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp)).background(cs.primary),
+                            contentAlignment = Alignment.Center) {
+                            Text("${part.number}", style = MaterialTheme.typography.headlineMedium, color = cs.onPrimary)
+                        }
+                    },
+                    onClick = { onPlay(part) },
+                )
+            }
+        }
+    }
 }
 
 /** "Join a case": type the 6-character code or scan the professor's QR. */
@@ -883,6 +926,8 @@ private fun TrainingDone(vm: SimulationViewModel, s: SimStage.TrainingDone, onEx
                 headline = if (s.recorded) "Part ${s.part.number} complete" else "Part ${s.part.number} not saved",
                 message = when {
                     !s.recorded -> vm.error ?: "This part couldn't be saved. Try again when you're online."
+                    s.replay -> "Nice refresher. Your training was already complete, so nothing changed. " +
+                        "Tap Tutorial at the top of Simulate whenever you want to play a part again."
                     s.next != null -> "Well done. Part ${s.next.number}, ${s.next.title.lowercase()}, is now unlocked."
                     else -> "You've finished all three parts. You can now open cases from your professor."
                 } + if (s.queued) " You're offline, so it's saved on this phone and will be sent automatically when you're back online." else "",
@@ -890,7 +935,7 @@ private fun TrainingDone(vm: SimulationViewModel, s: SimStage.TrainingDone, onEx
             )
             Spacer(Modifier.height(Spacing.lg))
             if (s.recorded && s.next != null && onOpen != null) {
-                PrimaryButton("Start Part ${s.next.number}", onClick = { onOpen(SimSource.training(s.next.number)) }, modifier = Modifier.fillMaxWidth())
+                PrimaryButton("${if (s.replay) "Replay" else "Start"} Part ${s.next.number}", onClick = { onOpen(SimSource.training(s.next.number)) }, modifier = Modifier.fillMaxWidth())
                 Spacer(Modifier.height(Spacing.sm))
                 OutlinedButton(onClick = onExit, modifier = Modifier.fillMaxWidth().heightIn(min = Spacing.touchTarget)) { Text("Back to Simulate") }
             } else {

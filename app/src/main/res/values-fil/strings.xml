@@ -204,6 +204,7 @@
     <string name="modules">Mga Module</string>
     <string name="no_class_yet">Wala pang klase. Ilagay ang join code ng iyong propesor sa Home.</string>
     <string name="modules_appear_here">Dito lalabas ang mga na-publish na module.</string>
+    <string name="tutorial">Tutorial</string>
     <string name="control_settings">Mga setting ng kontrol</string>
     <string name="no_cases">Wala pang available na kaso.</string>
     <string name="needs_connection">Kailangan ng internet</string>

@@ -232,6 +232,8 @@ class StudentDashboardViewModel(private val c: AppContainer) : ViewModel() {
     init {
         load()
         refreshNotifications()
+        // A class joined on another tab (Classes, first-run setup) shows under My subjects at once.
+        viewModelScope.launch { c.learning.classesChanged.collect { load() } }
         // Live: a professor publishing a quiz adds a notification row; the realtime socket tells us
         // at once, and the dashboard reloads so the quiz is listed too. A slow poll covers a
         // dropped socket.
@@ -348,8 +350,7 @@ class StudentDashboardViewModel(private val c: AppContainer) : ViewModel() {
                 val enrollment = c.learning.joinClass(clean)
                 val joined = runCatching { c.learning.mySubjectClasses().value }.getOrNull()?.firstOrNull { it.classId == enrollment.classId }
                 joinMessage = com.forensim.app.feature.classes.ClassCodes.joinedMessage(enrollment.status, joined)
-                onJoined()
-                load()
+                onJoined()  // the dashboard reloads through c.learning.classesChanged
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 joinError = com.forensim.app.feature.classes.ClassCodes.joinError(e, clean)

@@ -473,8 +473,14 @@ class LearningRepository(private val client: SupabaseClient, private val cache: 
             .also { cache.write("classes", ListSerializer(CourseClass.serializer()), it) }
 
     /** Joins with a class code. The enrollment's status is "active", or "pending" when the professor must approve. */
+    // Fires after the student joins a class from any screen (Home, Classes, first-run setup), so
+    // every screen listing their subjects reloads instead of waiting for the next sign-in.
+    private val _classesChanged = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val classesChanged: kotlinx.coroutines.flow.SharedFlow<Unit> = _classesChanged
+
     suspend fun joinClass(code: String): Enrollment =
         client.rpc("join_class", buildJsonObject { put("p_code", code) }, Enrollment.serializer())
+            .also { _classesChanged.tryEmit(Unit) }
 
     suspend fun peekSubjectClasses() = cache.read("subject_classes", ListSerializer(SubjectClass.serializer()))
 

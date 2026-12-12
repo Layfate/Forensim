@@ -204,6 +204,7 @@
     <string name="modules">Modules</string>
     <string name="no_class_yet">No class yet. Enter your professor\'s join code on Home.</string>
     <string name="modules_appear_here">Published modules will appear here.</string>
+    <string name="tutorial">Tutorial</string>
     <string name="control_settings">Control settings</string>
     <string name="no_cases">No cases are available yet.</string>
     <string name="needs_connection">Needs a connection</string>

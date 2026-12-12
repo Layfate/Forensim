@@ -77,7 +77,9 @@ sealed interface SimStage {
      * A training part was finished and recorded. [next] is the part that is now unlocked, if any.
      * [queued]: finished offline; it counts on this phone now and is sent when back online.
      */
-    data class TrainingDone(val part: TrainingPart, val next: TrainingPart?, val recorded: Boolean, val queued: Boolean = false) : SimStage
+    /** [replay]: the part was already done before this run (opened again from the Tutorial button). */
+    data class TrainingDone(val part: TrainingPart, val next: TrainingPart?, val recorded: Boolean, val queued: Boolean = false,
+                            val replay: Boolean = false) : SimStage
 }
 
 private const val AUTOSAVE_MS = 15_000L
@@ -265,6 +267,7 @@ class SimulationViewModel(private val c: AppContainer, val source: SimSource, pr
         if (busy) return
         busy = true
         viewModelScope.launch {
+            val replay = part.number in c.simulation.peekTraining().orEmpty()
             val sync = c.practiceSync
             var queued = false
             val recorded = try {
@@ -288,7 +291,7 @@ class SimulationViewModel(private val c: AppContainer, val source: SimSource, pr
             } finally {
                 busy = false
             }
-            stage = SimStage.TrainingDone(part, TrainingPart.of(part.number + 1), recorded, queued)
+            stage = SimStage.TrainingDone(part, TrainingPart.of(part.number + 1), recorded, queued, replay)
         }
     }
 
