@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -115,8 +116,8 @@ internal fun describe(a: AuditEntry, d: AdminData): AuditView {
     val headline = when (a.action) {
         "user.create" -> "Created a ${roleWord(s("role"))} account for ${s("email") ?: targetUser}"
         "user.delete" -> "Deleted the account ${s("email") ?: targetUser}"
-        "user.archive" -> "Archived $targetUser's account (can no longer sign in)"
-        "user.restore" -> "Restored $targetUser's account"
+        "user.archive", "user.deactivate" -> "Deactivated $targetUser's account (can no longer sign in)"
+        "user.restore", "user.activate" -> "Activated $targetUser's account again"
         "user.role_change" -> "Changed $targetUser's role from ${roleWord(s("from_role"))} to ${roleWord(s("to_role"))}"
         "class.create" -> "Opened a new class" + (thisClass?.let { " $it" } ?: s("subject")?.let { " for $it" } ?: "")
         "class.delete" -> "Deleted the class ${thisClass ?: ""}".trim()
@@ -173,6 +174,9 @@ internal fun describe(a: AuditEntry, d: AdminData): AuditView {
                 }
                 (v as? JsonPrimitive)?.booleanOrNull != null -> if ((v as JsonPrimitive).booleanOrNull == true) "Yes" else "No"
                 key.endsWith("_id") || key == "path" -> null
+                key == "from_status" || key == "to_status" -> when (s(key)) { "archived", "suspended", "inactive" -> "Inactive"; "active" -> "Active"; else -> s(key) }
+                // Addresses and codes are shown exactly as stored.
+                key == "email" || key == "code" -> s(key)
                 else -> s(key)?.replaceFirstChar { it.uppercase() }
             }
             if (!text.isNullOrBlank()) add(label to text)
@@ -192,8 +196,15 @@ private fun dayLabel(day: LocalDate): String {
     }
 }
 
-/** Audit tab: explanation, summary numbers, category filter, then entries grouped by day. */
-internal fun LazyListScope.auditItems(d: AdminData, filter: AuditGroup?, onFilter: (AuditGroup?) -> Unit) {
+/** Audit tab: explanation, summary numbers, download, category filter, then entries grouped by day. */
+internal fun LazyListScope.auditItems(
+    d: AdminData,
+    filter: AuditGroup?,
+    onFilter: (AuditGroup?) -> Unit,
+    exportedBy: String,
+    onExportResult: (String) -> Unit,
+    loadSince: suspend (java.time.Instant?) -> List<AuditEntry>,
+) {
     val views = d.audit.map { it to describe(it, d) }
     val now = OffsetDateTime.now()
     item("audit-intro") {
@@ -207,6 +218,8 @@ internal fun LazyListScope.auditItems(d: AdminData, filter: AuditGroup?, onFilte
             "People active" to week.mapNotNull { it.actorId }.distinct().size.toString(),
             colored = false,
         )
+        Spacer(Modifier.height(Spacing.md))
+        AuditDownloadCard(d, filter, exportedBy, onExportResult, loadSince)
         Spacer(Modifier.height(Spacing.md))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.xs), verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
             androidx.compose.material3.FilterChip(selected = filter == null, onClick = { onFilter(null) }, label = { Text("All (${views.size})") })
@@ -270,5 +283,99 @@ private fun AuditCard(a: AuditEntry, v: AuditView) {
                 }
             }
         }
+    }
+}
+
+// ----------------------------------------------------------------------------- download
+
+/** How far back the audit download goes. */
+internal enum class AuditRange(val label: String, val days: Long?) {
+    WEEK("Last 7 days", 7), MONTH("Last 30 days", 30), QUARTER("Last 90 days", 90), ALL("All time", null);
+
+    fun since(now: java.time.Instant = java.time.Instant.now()): java.time.Instant? =
+        days?.let { now.atZone(zone).toLocalDate().minusDays(it - 1).atStartOfDay(zone).toInstant() }
+}
+
+/**
+ * The audit log as an Excel workbook: every entry in plain words (what happened, who, when, the
+ * details) plus the raw action code and record for checking, and a summary sheet with counts by
+ * category and by person.
+ */
+internal fun auditWorkbook(
+    entries: List<AuditEntry>,
+    d: AdminData,
+    range: AuditRange,
+    filter: AuditGroup?,
+    exportedBy: String,
+    now: java.time.ZonedDateTime = java.time.ZonedDateTime.now(zone),
+): com.forensim.app.core.export.XlsxWorkbook = com.forensim.app.core.export.XlsxWorkbook("ForenSim audit log").apply {
+    val views = entries.map { it to describe(it, d) }.filter { filter == null || it.second.group == filter }
+    val stamp = DateTimeFormatter.ofPattern("MMM d, yyyy h:mm a")
+    val period = range.since()?.let { "${range.label} (${it.atZone(zone).format(DateTimeFormatter.ofPattern("MMM d, yyyy"))} to ${now.format(DateTimeFormatter.ofPattern("MMM d, yyyy"))})" }
+        ?: range.label
+    sheet("Audit log") {
+        title("ForenSim audit log")
+        note("Period: $period · Category: ${filter?.label ?: "All"} · Exported ${now.format(stamp)} by $exportedBy")
+        note("Entries are recorded automatically and can't be edited or deleted.")
+        blank()
+        width(6, 60.0)
+        table(
+            listOf("No.", "Date and time", "Category", "What happened", "Done by", "Role", "Details", "Action code", "Record type", "Record ID"),
+            views.mapIndexed { i, (a, v) ->
+                listOf(i + 1, parse(a.createdAt) ?: a.createdAt, v.group.label, v.headline, v.actor, v.actorRole ?: "",
+                    v.details.joinToString("\n") { (k, value) -> "$k: $value" }, a.action, a.objectType, a.objectId ?: "")
+            },
+        )
+        if (views.isEmpty()) note("No changes were recorded in this period.")
+    }
+    sheet("Summary") {
+        title("Audit summary")
+        note("$period · ${views.size} entr${if (views.size == 1) "y" else "ies"}")
+        blank()
+        table(listOf("Category", "Entries", "Important"),
+            AuditGroup.entries.map { g -> val inGroup = views.filter { it.second.group == g }
+                listOf(g.label, inGroup.size, inGroup.count { it.second.important }) })
+        blank()
+        table(listOf("Person", "Role", "Entries", "Last change"),
+            views.groupBy { it.second.actor }.map { (actor, list) ->
+                listOf(actor, list.first().second.actorRole ?: "", list.size, parse(list.maxOf { it.first.createdAt }))
+            }.sortedByDescending { it[2] as Int })
+    }
+}
+
+/** "Download audit log": choose a period, then save it as an Excel workbook. */
+@androidx.compose.runtime.Composable
+private fun AuditDownloadCard(
+    d: AdminData,
+    filter: AuditGroup?,
+    exportedBy: String,
+    onResult: (String) -> Unit,
+    loadSince: suspend (java.time.Instant?) -> List<AuditEntry>,
+) {
+    var range by rememberSaveable { mutableStateOf(AuditRange.MONTH) }
+    var preparing by androidx.compose.runtime.remember { mutableStateOf(false) }
+    val download = com.forensim.app.core.export.rememberExcelDownload(
+        success = "Audit log downloaded.",
+        onStart = { preparing = true },
+        onResult = { preparing = false; onResult(it) },
+    ) { auditWorkbook(loadSince(range.since()), d, range, filter, exportedBy) }
+    ForensimCard {
+        Text("Download audit log", style = MaterialTheme.typography.titleSmall)
+        Text("An Excel workbook with every entry in the period" + (filter?.let { ", ${it.label.lowercase()} only" } ?: "") +
+            ", and a summary by category and person.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(Spacing.sm))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.xs), verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+            AuditRange.entries.forEach { r ->
+                androidx.compose.material3.FilterChip(selected = range == r, onClick = { range = r }, enabled = !preparing,
+                    label = { Text(r.label) })
+            }
+        }
+        Spacer(Modifier.height(Spacing.sm))
+        com.forensim.app.core.designsystem.PrimaryButton(
+            if (preparing) "Preparing file" else "Download (Excel)",
+            onClick = { download("ForenSim audit log ${range.label.lowercase()} ${LocalDate.now(zone)}") },
+            enabled = !preparing, loading = preparing,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }

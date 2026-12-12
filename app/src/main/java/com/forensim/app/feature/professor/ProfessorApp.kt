@@ -9,7 +9,6 @@ import androidx.navigation.NavDestination.Companion.hierarchy
 
 import androidx.compose.ui.res.stringResource
 import com.forensim.app.R
-import android.content.Intent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
@@ -64,6 +63,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.foundation.clickable
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
@@ -754,6 +755,14 @@ fun ProfessorApp(user: UserAccount) {
                 label, if (selected) tab.selected else tab.unselected, selected,
                 compactLabel = if (tab.route == SimulateRoute) stringResource(R.string.nav_lab) else label,
                 prominent = tab.prominent,
+                // Each tab's colour suits its icon: home blue, classes green, AR violet, profile amber.
+                accent = when (tab.route) {
+                    ProfHomeRoute -> com.forensim.app.core.designsystem.Accent.SKY
+                    ProfClassesRoute -> com.forensim.app.core.designsystem.Accent.EMERALD
+                    ArRoute -> com.forensim.app.core.designsystem.Accent.VIOLET
+                    ProfProfileRoute -> com.forensim.app.core.designsystem.Accent.AMBER
+                    else -> null
+                },
             ) { nav.navigateTopLevel(tab.route) }
         },
         showNavigation = showBar,
@@ -917,31 +926,64 @@ private fun ProfessorHome(
             WorkspaceList(Modifier.padding(inner)) {
                 vm.notice?.let { n -> item("notice") { Banner(n, Tone.NEUTRAL, com.forensim.app.core.designsystem.PhIcons.Megaphone) } }
                 vm.message?.let { m -> item("feedback") { Banner(m, Tone.PRIMARY) } }
+                // A new professor: the first step is a class, so it leads the page.
+                if (d.classes.isEmpty()) item("first-class") {
+                    com.forensim.app.core.designsystem.FeaturePanel(
+                        title = stringResource(R.string.create_first_class),
+                        description = stringResource(R.string.create_first_class_body),
+                        icon = com.forensim.app.core.designsystem.PhIcons.Exam,
+                        actionLabel = stringResource(R.string.create_first_class),
+                        onClick = openClasses,
+                        compact = true,
+                    )
+                    Spacer(Modifier.height(Spacing.sm))
+                }
                 // Join requests waiting in any class: one row per class, tap to review.
                 val waiting = d.classes.map { it to d.pendingOf(it) }.filter { it.second.isNotEmpty() }
                 if (waiting.isNotEmpty()) item("join-requests") {
-                    JoinRequestsCard(waiting.map { (k, p) -> Triple(k.id, k.name, p.map { d.name(it.studentId) }) }, openClassRequests)
+                    JoinRequestsCard(waiting.map { (k, p) -> Triple(k.id, d.classLabel(k), p.map { d.name(it.studentId) }) }, openClassRequests)
                     Spacer(Modifier.height(Spacing.sm))
                 }
-                item("assistant") { AssistantCard(onClick = openTutor, subtitle = stringResource(R.string.assistant_prof_sub)) }
+                // Then the newest quiz submissions, grouped by class.
+                val recent = recentSubmissions(d)
+                if (recent.isNotEmpty()) {
+                    item("recent-header") {
+                        SectionHeader(stringResource(R.string.recent_submissions))
+                        Text(stringResource(R.string.recent_submissions_note), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = Spacing.sm))
+                    }
+                    recent.forEach { (k, rows) ->
+                        item("recent-" + k.id) {
+                            RecentSubmissionsCard(d.classLabel(k), rows, d, openQuiz)
+                            Spacer(Modifier.height(Spacing.sm))
+                        }
+                    }
+                }
                 item("publish") {
                     SectionHeader(stringResource(R.string.publish))
-                    Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                        PublishTile(stringResource(R.string.upload_pdf), com.forensim.app.core.designsystem.PhIcons.FilePdf, openUpload, Modifier.weight(1f))
-                        PublishTile(stringResource(R.string.new_quiz), com.forensim.app.core.designsystem.PhIcons.Exam, openQuizBuilder, Modifier.weight(1f))
+                    // Two tiles side by side when they fit; full width each on a narrow screen or with large text.
+                    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        if (com.forensim.app.core.designsystem.tight(maxWidth)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                                PublishTile(stringResource(R.string.upload_pdf), com.forensim.app.core.designsystem.PhIcons.FilePdf, openUpload, Modifier.fillMaxWidth())
+                                PublishTile(stringResource(R.string.new_quiz), com.forensim.app.core.designsystem.PhIcons.Exam, openQuizBuilder, Modifier.fillMaxWidth())
+                            }
+                        } else {
+                            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                                PublishTile(stringResource(R.string.upload_pdf), com.forensim.app.core.designsystem.PhIcons.FilePdf, openUpload, Modifier.weight(1f))
+                                PublishTile(stringResource(R.string.new_quiz), com.forensim.app.core.designsystem.PhIcons.Exam, openQuizBuilder, Modifier.weight(1f))
+                            }
+                        }
                     }
                     Spacer(Modifier.height(Spacing.sm))
                     // Full width: a third tile in the row above would squeeze every label.
                     PublishTile("Generate a case", com.forensim.app.core.designsystem.PhIcons.QrCode, openCaseBuilder, Modifier.fillMaxWidth(),
                         subtitle = "A crime scene students open with a code or QR")
-                    if (d.classes.isEmpty()) {
-                        Spacer(Modifier.height(Spacing.sm))
-                        ForensimCard(onClick = openClasses) {
-                            Text("Open your first subject class", style = MaterialTheme.typography.titleMedium)
-                            Text("Choose a subject in Classes. You get a code to give your students, then you unlock lessons and add quizzes.",
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
+                }
+                // The Assistant helps with teaching, so it comes after the teaching actions.
+                item("assistant") {
+                    Spacer(Modifier.height(Spacing.sm))
+                    AssistantCard(onClick = openTutor, subtitle = stringResource(R.string.assistant_prof_sub))
                 }
                 item("stats") {
                     val submitted = d.quizAttempts.filter { it.status == "submitted" }
@@ -955,6 +997,60 @@ private fun ProfessorHome(
                 }
                 // Subject classes live in the Classes tab only, not on the home page.
                 insights(d)
+            }
+        }
+    }
+}
+
+/**
+ * Submitted quiz attempts of the last two weeks, newest first, grouped by the class the student
+ * took them in (at most [perClass] each). Classes are ordered by their newest submission.
+ */
+internal fun recentSubmissions(d: TeachingData, perClass: Int = 4, now: java.time.Instant = java.time.Instant.now()):
+    List<Pair<com.forensim.app.core.model.CourseClass, List<QuizAttempt>>> {
+    val since = now.minus(java.time.Duration.ofDays(14))
+    val quizzes = d.quizzes.associateBy { it.id }
+    fun classOf(a: QuizAttempt): com.forensim.app.core.model.CourseClass? {
+        val q = quizzes[a.quizId] ?: return null
+        val mine = d.classes.filter { k -> d.activeRoster(k).any { it.studentId == a.studentId } }
+        return if (q.classId != null) mine.firstOrNull { q.isInClass(it.id) } else mine.firstOrNull { it.moduleId == q.moduleId }
+    }
+    return d.quizAttempts.asSequence()
+        .filter { it.status == "submitted" && it.submittedAt != null }
+        .filter { com.forensim.app.core.model.parseTimestamp(it.submittedAt)?.isAfter(since) == true }
+        .sortedByDescending { com.forensim.app.core.model.parseTimestamp(it.submittedAt) }
+        .mapNotNull { a -> classOf(a)?.let { it to a } }
+        .groupBy({ it.first.id }, { it })
+        .values.map { rows -> rows.first().first to rows.map { it.second }.take(perClass) }
+}
+
+/** One class's newest submissions: student, quiz, score, when. Tap a row to open the quiz's results. */
+@Composable
+private fun RecentSubmissionsCard(classLabel: String, rows: List<QuizAttempt>, d: TeachingData, openQuiz: (String) -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    ForensimCard(contentPadding = PaddingValues(vertical = Spacing.sm)) {
+        Text(classLabel, style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = Spacing.md, vertical = 4.dp)
+            .semantics { heading() })
+        rows.forEach { a ->
+            val quiz = d.quizzes.firstOrNull { it.id == a.quizId }
+            Row(
+                Modifier.fillMaxWidth().clickable(role = androidx.compose.ui.semantics.Role.Button) { openQuiz(a.quizId) }
+                    .padding(horizontal = Spacing.md, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(d.name(a.studentId), style = MaterialTheme.typography.bodyLarge)
+                    Text(listOfNotNull(quiz?.title, a.submittedAt?.let { com.forensim.app.feature.student.timeAgo(it) }).joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                }
+                if (a.score != null && a.maxScore != null && a.maxScore > 0) {
+                    val passed = a.score / a.maxScore >= PASS_MARK
+                    val c = (if (passed) com.forensim.app.core.designsystem.Accent.EMERALD else com.forensim.app.core.designsystem.Accent.ROSE).colors()
+                    androidx.compose.material3.Surface(shape = androidx.compose.foundation.shape.CircleShape, color = c.container, contentColor = c.content) {
+                        Text(a.score.outOf(a.maxScore), style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp))
+                    }
+                }
             }
         }
     }
@@ -1033,28 +1129,27 @@ internal fun avgPct(list: List<Pair<Double?, Double?>>): String {
     return valid.sumOf { it.first!! }.pct(valid.sumOf { it.second!! })
 }
 
-/** Shares a CSV of every student's totals across this professor's classes. */
-internal fun exportClassReport(context: android.content.Context, data: TeachingData) {
-    val csv = buildString {
-        appendLine("student,lessons_completed,graded_quiz_score,graded_quiz_max,simulation_score,simulation_max")
-        data.students.forEach { s ->
-            val q = data.quizAttempts.filter { it.studentId == s && it.status == "submitted" }
-            val sim = data.simAttempts.filter { it.studentId == s && it.status == "scored" }
-            appendLine(listOf(
-                "\"" + data.name(s).replace("\"", "\"\"") + "\"",
-                data.progress.count { it.studentId == s },
-                q.sumOf { it.score ?: 0.0 }, q.sumOf { it.maxScore ?: 0.0 },
-                sim.sumOf { it.score ?: 0.0 }, sim.sumOf { it.maxScore ?: 0.0 },
-            ).joinToString(","))
+/** Every student's totals across this professor's classes, as an Excel workbook. */
+internal fun classReportWorkbook(data: TeachingData, now: java.time.ZonedDateTime = java.time.ZonedDateTime.now()) =
+    com.forensim.app.core.export.XlsxWorkbook("ForenSim class report").apply {
+        fun pct(score: Double, max: Double) = if (max > 0) com.forensim.app.core.export.XlsxPercent(score / max) else null
+        sheet("Class report") {
+            title("Class report")
+            note("All students in your classes · exported ${now.format(java.time.format.DateTimeFormatter.ofPattern("MMM d, yyyy h:mm a"))}")
+            blank()
+            table(
+                listOf("No.", "Student", "Lessons completed", "Graded quiz score", "Graded quiz max", "Graded quiz %",
+                    "3D case score", "3D case max", "3D case %"),
+                data.students.sortedBy { data.name(it).lowercase() }.mapIndexed { i, s ->
+                    val q = data.quizAttempts.filter { it.studentId == s && it.status == "submitted" }
+                    val sim = data.simAttempts.filter { it.studentId == s && it.status == "scored" }
+                    val qs = q.sumOf { it.score ?: 0.0 }; val qm = q.sumOf { it.maxScore ?: 0.0 }
+                    val ss = sim.sumOf { it.score ?: 0.0 }; val sm = sim.sumOf { it.maxScore ?: 0.0 }
+                    listOf(i + 1, data.name(s), data.progress.count { it.studentId == s }, qs, qm, pct(qs, qm), ss, sm, pct(ss, sm))
+                },
+            )
         }
     }
-    val send = Intent(Intent.ACTION_SEND).apply {
-        type = "text/csv"
-        putExtra(Intent.EXTRA_SUBJECT, "ForenSim class report")
-        putExtra(Intent.EXTRA_TEXT, csv)
-    }
-    context.startActivity(Intent.createChooser(send, "Export class report"))
-}
 
 /** Bottom sheet of student submissions (name, quiz, score), newest first. */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)

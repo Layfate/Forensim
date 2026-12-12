@@ -19,7 +19,7 @@ supabase/seed/*.local.md
 supabase/.env
 supabase/.temp
 
-# Signing: the upload keystore and its passwords live in ~/Documents/Forensimkeys, never here.
+# Signing: the upload keystore and its passwords live in ~/Documents/Keys/Forensimkeys, never here.
 *.jks
 *.keystore
 keystore.properties

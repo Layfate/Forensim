@@ -41,6 +41,9 @@ import com.forensim.app.core.designsystem.SectionHeader
 import com.forensim.app.core.designsystem.Spacing
 import com.forensim.app.core.designsystem.TextButton
 import com.forensim.app.core.designsystem.Tone
+import com.forensim.app.core.export.XlsxReader
+import com.forensim.app.core.export.XlsxWorkbook
+import com.forensim.app.core.export.rememberExcelDownload
 import com.forensim.app.core.model.WeeklyActivity
 import java.time.LocalDate
 import java.time.ZonedDateTime
@@ -105,75 +108,65 @@ internal fun WeeklyActivitySection(weeks: List<WeeklyActivity>) {
 
 // ----------------------------------------------------------------------------- report export
 
-private fun cell(v: Any?): String {
-    val s = v?.toString() ?: ""
-    return if (s.any { it == ',' || it == '"' || it == '\n' }) "\"" + s.replace("\"", "\"\"") + "\"" else s
-}
-
-/** Everything on the Stats tab plus each class, as one CSV (opens in Excel / Google Sheets). */
-internal fun adminReportCsv(d: AdminData, now: ZonedDateTime = ZonedDateTime.now()): String = buildString {
+/** Everything on the Stats tab plus each class, as an Excel workbook (Summary, Weekly activity, Classes). */
+internal fun adminReportWorkbook(d: AdminData, now: ZonedDateTime = ZonedDateTime.now()): XlsxWorkbook = XlsxWorkbook("ForenSim platform report").apply {
     val s = d.stats
-    fun row(vararg v: Any?) = appendLine(v.joinToString(",") { cell(it) })
-    row("ForenSim platform report")
-    row("Generated", now.format(DateTimeFormatter.ofPattern("MMM d, yyyy h:mm a", Locale.US)))
-    appendLine()
-    row("Accounts")
-    row("Students", s["students"] ?: 0)
-    row("Professors", s["professors"] ?: 0)
-    row("Administrators", s["admins"] ?: 0)
-    appendLine()
-    row("Course activity (all time)")
-    row("Classes", s["classes"] ?: 0)
-    row("Published modules", s["published_modules"] ?: 0)
-    row("Quiz attempts", s["quiz_attempts"] ?: 0)
-    row("Simulation runs", s["simulation_attempts"] ?: 0)
-    appendLine()
-    row("AI tutor (last 7 days)")
-    row("Requests", s["ai_requests_7d"] ?: 0)
-    row("Blocked", s["ai_blocked_7d"] ?: 0)
-    if (d.weekly.isNotEmpty()) {
-        appendLine()
-        row("Weekly activity")
-        row("Week starting", "Active students", "New accounts", "Quiz attempts", "Simulation runs", "Lessons done", "AI tutor requests")
-        d.weekly.forEach { w -> row(w.weekStart, w.activeStudents, w.newAccounts, w.quizAttempts, w.simulationRuns, w.lessonsCompleted, w.aiRequests) }
+    fun n(key: String) = s[key] ?: 0L
+    sheet("Summary") {
+        title("ForenSim platform report")
+        note("Generated ${now.format(DateTimeFormatter.ofPattern("MMM d, yyyy h:mm a", Locale.US))}")
+        blank()
+        section("Accounts")
+        field("Students", n("students"))
+        field("Professors", n("professors"))
+        field("Administrators", n("admins"))
+        blank()
+        section("Course activity (all time)")
+        field("Classes", n("classes"))
+        field("Published modules", n("published_modules"))
+        field("Quiz attempts", n("quiz_attempts"))
+        field("Simulation runs", n("simulation_attempts"))
+        blank()
+        section("AI tutor (last 7 days)")
+        field("Requests", n("ai_requests_7d"))
+        field("Blocked", n("ai_blocked_7d"))
     }
-    if (d.classes.isNotEmpty()) {
-        appendLine()
-        row("Classes")
-        row("Subject", "Class", "Term", "Professor", "Students", "Waiting for approval")
+    if (d.weekly.isNotEmpty()) sheet("Weekly activity") {
+        title("Weekly activity")
+        table(
+            listOf("Week starting", "Active students", "New accounts", "Quiz attempts", "Simulation runs", "Lessons done", "AI tutor requests"),
+            d.weekly.map { w ->
+                listOf(runCatching { LocalDate.parse(w.weekStart.take(10)) }.getOrNull() ?: w.weekStart,
+                    w.activeStudents, w.newAccounts, w.quizAttempts, w.simulationRuns, w.lessonsCompleted, w.aiRequests)
+            },
+        )
+    }
+    if (d.classes.isNotEmpty()) sheet("Classes") {
+        title("Classes")
         val names = d.users.associate { it.userId to it.fullName.ifBlank { it.email.orEmpty() } }
-        d.classes.sortedBy { it.name.lowercase() }.forEach { k ->
-            val subject = d.modules.firstOrNull { it.id == k.moduleId }?.title ?: d.courses.firstOrNull { it.id == k.courseId }?.title.orEmpty()
-            val members = d.enrollments.filter { it.classId == k.id }
-            row(subject, k.name, k.term.orEmpty(), k.professorId?.let(names::get).orEmpty(),
-                members.count { it.status == "active" }, members.count { it.status == "pending" })
-        }
+        table(
+            listOf("Subject", "Class", "Term", "Professor", "Join code", "Students", "Waiting for approval"),
+            d.classes.sortedBy { it.name.lowercase() }.map { k ->
+                val subject = d.modules.firstOrNull { it.id == k.moduleId }?.title ?: d.courses.firstOrNull { it.id == k.courseId }?.title.orEmpty()
+                val members = d.enrollments.filter { it.classId == k.id }
+                listOf(subject, k.name, k.term.orEmpty(), k.professorId?.let(names::get).orEmpty(), k.joinCode,
+                    members.count { it.status == "active" }, members.count { it.status == "pending" })
+            },
+        )
     }
 }
 
-/** "Download report" for the Stats tab: saves [adminReportCsv] where the admin chooses. */
+/** "Download report" for the Stats tab: saves [adminReportWorkbook] where the admin chooses. */
 @Composable
 internal fun DownloadReportButton(d: AdminData, onResult: (String) -> Unit) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val save = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/csv"),
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        onResult(runCatching {
-            context.contentResolver.openOutputStream(uri)?.use { out ->
-                out.write(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()))
-                out.write(adminReportCsv(d).toByteArray(Charsets.UTF_8))
-            } ?: error("no stream")
-            "Report downloaded."
-        }.getOrElse { "Couldn't save the report. Try again." })
-    }
+    val download = rememberExcelDownload("Report downloaded.", onResult) { adminReportWorkbook(d) }
     androidx.compose.material3.OutlinedButton(
-        onClick = { save.launch("ForenSim report ${LocalDate.now()}.csv") },
+        onClick = { download("ForenSim report ${LocalDate.now()}") },
         modifier = Modifier.fillMaxWidth().heightIn(min = Spacing.touchTarget),
     ) {
         Icon(Icons.Outlined.Download, contentDescription = null)
         Spacer(Modifier.padding(start = Spacing.xs))
-        Text("Download report (CSV)")
+        Text("Download report (Excel)")
     }
 }
 
@@ -220,9 +213,15 @@ internal fun temporaryPassword(random: java.security.SecureRandom = java.securit
 
 private fun String.random(r: java.security.SecureRandom) = this[r.nextInt(length)]
 
-private fun accountListCsv(results: List<BulkResult>) = buildString {
-    appendLine("Full name,Email,Temporary password,Result")
-    results.forEach { r -> appendLine(listOf(r.name, r.email, if (r.error == null) r.password else "", r.error ?: "Created").joinToString(",") { cell(it) }) }
+internal fun accountListWorkbook(results: List<BulkResult>, now: ZonedDateTime = ZonedDateTime.now()) = XlsxWorkbook("ForenSim professor accounts").apply {
+    sheet("Professor accounts") {
+        title("New professor accounts")
+        note("Created ${now.format(DateTimeFormatter.ofPattern("MMM d, yyyy h:mm a", Locale.US))}. " +
+            "Share each temporary password privately, then delete this file.")
+        blank()
+        table(listOf("No.", "Full name", "E-mail", "Temporary password", "Result"),
+            results.mapIndexed { i, r -> listOf(i + 1, r.name, r.email, if (r.error == null) r.password else "", r.error ?: "Created") })
+    }
 }
 
 /** Paste or pick a list of professors; creates each account with its own temporary password. */
@@ -233,25 +232,21 @@ internal fun BulkProfessorsDialog(vm: AdminViewModel, onDismiss: () -> Unit) {
     val (rows, bad) = remember(text) { parseStaffList(text) }
     val results = vm.bulkResults
     val running = vm.bulkRunning
+    var pickError by remember { mutableStateOf<String?>(null) }
     val pick = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) } }
-            .getOrNull()?.let { text = it }
+        pickError = null
+        // An Excel workbook (.xlsx) or a plain CSV / text list.
+        val bytes = runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+        val read = bytes?.let { b -> if (XlsxReader.isXlsx(b)) XlsxReader.firstSheetAsLines(b) else b.toString(Charsets.UTF_8) }
+        if (read == null) pickError = "Couldn't read that file. Save it as an Excel workbook (.xlsx) or CSV and pick it again."
+        else text = read
     }
     var saved by remember { mutableStateOf<String?>(null) }
-    val save = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/csv"),
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        saved = runCatching {
-            context.contentResolver.openOutputStream(uri)?.use { out ->
-                out.write(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()))
-                out.write(accountListCsv(results.orEmpty()).toByteArray(Charsets.UTF_8))
-            } ?: error("no stream")
-            "Saved. Share each password privately, then delete the file."
-        }.getOrElse { "Couldn't save the file. Try again." }
+    val save = rememberExcelDownload("Saved. Share each password privately, then delete the file.", onResult = { saved = it }) {
+        accountListWorkbook(results.orEmpty())
     }
     val finished = results != null && !running
     AlertDialog(
@@ -260,14 +255,15 @@ internal fun BulkProfessorsDialog(vm: AdminViewModel, onDismiss: () -> Unit) {
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
                 if (results == null) {
-                    Text("One professor per line: full name and email, separated by a comma. You can also pick a CSV file saved from Excel or Google Sheets.",
+                    Text("One professor per line: full name and email, separated by a comma. You can also pick an Excel workbook (.xlsx) or CSV file with a name column and an email column.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     OutlinedTextField(text, { text = it }, label = { Text("Professors") },
                         placeholder = { Text("Maria Santos, maria.santos@school.edu\nJuan Cruz, juan.cruz@school.edu") },
                         minLines = 4, modifier = Modifier.fillMaxWidth())
-                    TextButton(onClick = { pick.launch(arrayOf("text/*", "text/csv", "text/comma-separated-values", "application/vnd.ms-excel")) }) {
-                        Text("Pick a CSV file")
+                    TextButton(onClick = { pick.launch(arrayOf(XlsxWorkbook.MIME, "text/*", "text/csv", "text/comma-separated-values", "application/vnd.ms-excel")) }) {
+                        Text("Pick an Excel or CSV file")
                     }
+                    pickError?.let { Banner(it, Tone.ERROR) }
                     if (rows.isNotEmpty()) Text("${rows.size} professor account(s) will be created, each with its own temporary password.",
                         style = MaterialTheme.typography.bodyMedium)
                     if (bad.isNotEmpty()) Banner("Skipped ${bad.size} line(s) without a name and a valid email: " +
@@ -294,8 +290,8 @@ internal fun BulkProfessorsDialog(vm: AdminViewModel, onDismiss: () -> Unit) {
                 results == null -> TextButton(onClick = { vm.createProfessors(rows) }, enabled = rows.isNotEmpty()) {
                     Text("Create ${rows.size} account(s)")
                 }
-                finished && results.any { it.error == null } -> TextButton(onClick = { save.launch("ForenSim professor accounts.csv") }) {
-                    Text("Save account list")
+                finished && results.any { it.error == null } -> TextButton(onClick = { save("ForenSim professor accounts ${LocalDate.now()}") }) {
+                    Text("Save account list (Excel)")
                 }
                 else -> Unit
             }

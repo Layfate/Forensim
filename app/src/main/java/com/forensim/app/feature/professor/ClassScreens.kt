@@ -66,6 +66,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.res.stringResource
+import androidx.compose.material.icons.outlined.Search
+import com.forensim.app.R
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.forensim.app.core.designsystem.Banner
@@ -376,6 +380,8 @@ internal fun ProfessorClassDetail(
     val chatRepo = com.forensim.app.ui.LocalAppContainer.current.chat
     androidx.compose.runtime.LaunchedEffect(classId) { chatRepo.prefetch(classId) }
     var headerExpanded by rememberSaveable(classId) { mutableStateOf(false) }
+    // Roster search: by name, student ID or e-mail.
+    var rosterQuery by rememberSaveable(classId) { mutableStateOf("") }
     var section by rememberSaveable(classId) {
         mutableStateOf(if (startOnStudents) com.forensim.app.core.designsystem.ClassSection.STUDENTS else com.forensim.app.core.designsystem.ClassSection.LESSONS)
     }
@@ -681,15 +687,33 @@ internal fun ProfessorClassDetail(
                 }
                     item("students-header") {
                         SectionHeader("Students (${roster.size})")
-                        if (roster.isNotEmpty()) Text("Tap a student to see their performance and download it as CSV.",
+                        if (roster.isNotEmpty()) Text("Tap a student to see their performance and download it as an Excel file.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(bottom = Spacing.sm))
                     }
                     if (roster.isEmpty()) item("no-students") {
                         Text("No students yet. Share the class code above.", style = MaterialTheme.typography.bodyMedium)
                     }
+                    if (roster.size > 1) item("roster-search") {
+                        OutlinedTextField(
+                            value = rosterQuery, onValueChange = { rosterQuery = it },
+                            label = { Text(stringResource(R.string.search_roster)) },
+                            leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                            trailingIcon = if (rosterQuery.isNotEmpty()) {
+                                { IconButton(onClick = { rosterQuery = "" }) { Icon(Icons.Outlined.Close, contentDescription = stringResource(R.string.clear_search)) } }
+                            } else null,
+                            singleLine = true,
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
+                            modifier = Modifier.fillMaxWidth().padding(bottom = Spacing.sm),
+                        )
+                    }
+                    val shown = roster.filter { e -> matchesRosterQuery(rosterQuery, d.name(e.studentId), d.profiles[e.studentId]) }
+                    if (roster.isNotEmpty() && shown.isEmpty()) item("no-roster-match") {
+                        Text(stringResource(R.string.no_roster_match, rosterQuery.trim()), style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite })
+                    }
                     // Just the list: name, and the student ID (or e-mail) to tell students apart.
-                    items(roster.sortedBy { d.name(it.studentId).lowercase() }, key = { "student-" + it.studentId }) { e ->
+                    items(shown.sortedBy { d.name(it.studentId).lowercase() }, key = { "student-" + it.studentId }) { e ->
                         val p = d.profiles[e.studentId]
                         StudentRosterCard(
                             name = d.name(e.studentId),
@@ -861,4 +885,16 @@ private fun StudentRosterCard(name: String, details: String?, onOpen: () -> Unit
             Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null, tint = cs.onSurfaceVariant)
         }
     }
+}
+
+/**
+ * Roster search: every word of [query] must appear in the student's name, student ID or e-mail
+ * (case and accents ignored). A blank query matches everyone.
+ */
+internal fun matchesRosterQuery(query: String, name: String, profile: com.forensim.app.core.model.Profile?): Boolean {
+    fun norm(s: String) = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "").lowercase()
+    val words = norm(query).split(Regex("\\s+")).filter { it.isNotBlank() }
+    if (words.isEmpty()) return true
+    val hay = norm(listOfNotNull(name, profile?.studentId, profile?.email).joinToString(" "))
+    return words.all { it in hay }
 }

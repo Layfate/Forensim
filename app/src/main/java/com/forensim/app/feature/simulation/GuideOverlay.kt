@@ -54,8 +54,11 @@ fun packageAnchorKey(evidenceId: String, tool: com.forensim.app.engine.interacti
 /** Which control the arrow points at, and its label, given what is open ("pause", "inventory" or nothing). */
 private fun GuideTarget.anchorFor(panel: String?): Pair<String, String?>? = when (panel) {
     null -> anchorKey()?.let { it to hint() }
-    "inventory" -> if (this is GuideTarget.Package) packageAnchorKey(evidenceId, tool) to "Seal it in this"
-        else "inv:close" to "Back to the scene"
+    "inventory" -> when (this) {
+        is GuideTarget.Package -> packageAnchorKey(evidenceId, tool) to "Package it"
+        GuideTarget.Handoff -> "inv:handoff" to "Hand over"
+        else -> "inv:close" to "Back to the scene"
+    }
     else -> when (this) {
         GuideTarget.FinishPart -> "menu:finish" to "Tap to finish"
         GuideTarget.Report -> "menu:report" to "Tap"
@@ -70,6 +73,9 @@ private fun GuideTarget.anchorKey(): String? = when (this) {
     GuideTarget.Gloves -> "gloves"
     is GuideTarget.ToolChip -> toolAnchorKey(tool)
     is GuideTarget.Package -> "inventory"
+    GuideTarget.Handoff -> "inventory"
+    GuideTarget.SceneShot -> "scene_photo"
+    GuideTarget.ChangeGloves -> "change_gloves"
     GuideTarget.Report -> "pause"
     GuideTarget.FinishPart -> "finish"
 }
@@ -80,6 +86,9 @@ private fun GuideTarget.hint(): String? = when (this) {
     GuideTarget.Gloves -> "Put on gloves"
     is GuideTarget.ToolChip -> "Select ${tool.label}"
     is GuideTarget.Package -> "Open inventory"
+    GuideTarget.Handoff -> "Open inventory"
+    GuideTarget.SceneShot -> "Photograph the scene"
+    GuideTarget.ChangeGloves -> "Change gloves"
     GuideTarget.Report -> "Open the menu"
     GuideTarget.FinishPart -> null
 }

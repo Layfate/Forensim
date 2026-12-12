@@ -25,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
@@ -35,6 +36,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.forensim.app.AppContainer
 import com.forensim.app.R
+import com.forensim.app.core.auth.EmailPolicy
 import com.forensim.app.core.auth.PasswordPolicy
 import com.forensim.app.core.designsystem.AuthDimens
 import com.forensim.app.core.designsystem.Banner
@@ -67,9 +69,9 @@ class SignInViewModel(private val c: AppContainer) : ViewModel() {
     /** [markNew] flags a brand-new account for first-run onboarding (true) or un-flags it if sign-up failed (false). */
     fun submit(createAccount: Boolean, email: String, password: String, name: String, markNew: (Boolean) -> Unit = {}) {
         clearMessages()
+        emailProblem(createAccount, email)?.let { error = it.first; return }
         when {
-            !EMAIL.matches(email.trim()) -> { error = "Enter a valid e-mail address."; return }
-            createAccount && name.isBlank() -> { error = "Enter your full name."; return }
+            createAccount && name.trim().length < 2 -> { error = "Enter your full name."; return }
             createAccount && !PasswordPolicy.isValid(password) -> { error = "Your password doesn't meet all the requirements yet."; return }
             password.isEmpty() -> { error = "Enter your password."; return }
         }
@@ -128,7 +130,7 @@ class SignInViewModel(private val c: AppContainer) : ViewModel() {
 
     fun resetPassword(email: String, onDone: () -> Unit) {
         if (resetBusy) return
-        if (!EMAIL.matches(email.trim())) { error = "Enter a valid e-mail address."; return }
+        if (!EmailPolicy.isWellFormed(email)) { error = "Enter a valid e-mail address."; return }
         resetBusy = true
         viewModelScope.launch {
             try {
@@ -138,7 +140,8 @@ class SignInViewModel(private val c: AppContainer) : ViewModel() {
                 onDone()
             } catch (e: Exception) {
                 // Supabase allows one reset e-mail per minute per account.
-                error = if (e.message.orEmpty().contains("seconds", ignoreCase = true) || e.message.orEmpty().contains("rate", ignoreCase = true))
+                error = if ((e as? com.forensim.app.core.network.ApiException)?.status == 429 ||
+                    e.message.orEmpty().contains("seconds", ignoreCase = true) || e.message.orEmpty().contains("rate", ignoreCase = true))
                     "A reset link was just sent. Wait a minute before asking for another one, and use the newest e-mail."
                 else e.message ?: "Couldn't send the reset link. Try again."
                 onDone()
@@ -151,7 +154,18 @@ class SignInViewModel(private val c: AppContainer) : ViewModel() {
     companion object {
         /** Wrong passwords in a row before the app offers to reset the password. */
         const val RESET_PROMPT_AFTER = 5
-        private val EMAIL = Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")
+
+        /**
+         * What is wrong with [email], with a corrected address to offer when it looks like a typo;
+         * null when it is fine. New accounts must use a real provider ([EmailPolicy]); signing in
+         * only needs a well-formed address, so older and staff accounts keep working.
+         */
+        fun emailProblem(createAccount: Boolean, email: String): Pair<String, String?>? = when {
+            email.isBlank() -> "Enter your e-mail address." to null
+            createAccount -> (EmailPolicy.checkNewAccount(email) as? EmailPolicy.Result.Invalid)?.let { it.message to it.suggestion }
+            !EmailPolicy.isWellFormed(email) -> "Enter a valid e-mail address, for example juan.delacruz@gmail.com." to null
+            else -> null
+        }
     }
 }
 
@@ -166,6 +180,9 @@ fun SignInScreen() {
 
     var createAccount by rememberSaveable { mutableStateOf(false) }
     var email by rememberSaveable { mutableStateOf("") }
+    // The e-mail is checked once the user leaves the field (or taps the button), then live while
+    // they fix it, so the error never appears halfway through typing.
+    var emailChecked by rememberSaveable { mutableStateOf(false) }
     var password by rememberSaveable { mutableStateOf("") }
     var name by rememberSaveable { mutableStateOf("") }
     val markNew: (Boolean) -> Unit = { new ->
@@ -183,9 +200,14 @@ fun SignInScreen() {
     val openTab: (String) -> Unit = { url ->
         CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(context, Uri.parse(url))
     }
-    val switchMode: (Boolean) -> Unit = { create -> createAccount = create; vm.clearMessages() }
+    val switchMode: (Boolean) -> Unit = { create -> createAccount = create; emailChecked = false; vm.clearMessages() }
     BackHandler(enabled = createAccount) { switchMode(false) }
-    val submit = { vm.submit(createAccount, email, password, name, markNew) }
+    val emailIssue = if (emailChecked && email.isNotBlank()) SignInViewModel.emailProblem(createAccount, email) else null
+    val submit = {
+        emailChecked = true
+        if (SignInViewModel.emailProblem(createAccount, email) == null) vm.submit(createAccount, email, password, name, markNew)
+        else vm.clearMessages()
+    }
     val canSubmit = email.isNotBlank() && password.isNotBlank() &&
         (!createAccount || (PasswordPolicy.isValid(password) && name.isNotBlank()))
 
@@ -225,6 +247,9 @@ fun SignInScreen() {
                 placeholder = stringResource(R.string.email_placeholder),
                 contentType = if (createAccount) ContentType.NewUsername else ContentType.Username,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next),
+                modifier = Modifier.onFocusChanged { if (!it.hasFocus && email.isNotBlank()) emailChecked = true },
+                error = emailIssue?.first,
+                errorAction = emailIssue?.second?.let { fixed -> "Use $fixed" to { email = fixed } },
             )
             AuthPasswordField(
                 label = stringResource(R.string.password), value = password, onValueChange = { password = it },

@@ -13,11 +13,13 @@ class CaseReportTest {
 
     private fun item(
         n: Int?, collected: Boolean = true, packaged: Boolean = true, documented: Boolean = true, contaminated: Boolean = false,
+        left: Boolean = false,
     ) = ReportItem(
         evidenceId = "e$n", itemNumber = n, description = "Bloodstain", location = "floor",
         marked = documented, photographed = documented, scalePhotographed = documented,
         collectionMethod = if (collected) "Swab the stain" else null, collectedAt = if (collected) Instant.EPOCH else null,
         packaging = if (collected && packaged) "Paper bag" else null, sealedAt = null, contaminated = contaminated,
+        handedTo = if (collected && packaged) "Lab intake" else null, leftInPlace = left,
     )
 
     @Test fun activeTimeSkipsLongBreaks() {
@@ -35,15 +37,26 @@ class CaseReportTest {
 
     @Test fun everythingDoneHasNoChecks() {
         val checks = reportChecks(listOf(item(1)), logSigned = true, mode = SimMode.PRACTICE, found = 1, total = 1,
-            needsConclusion = false, isCase = false, supportingEvidence = 0)
+            needsConclusion = false, isCase = false, classified = 0, sceneShots = 2)
         assertTrue(checks.isEmpty())
+    }
+
+    @Test fun leftInPlaceIsAChoiceButUnsentPackagesAreNot() {
+        val ok = reportChecks(listOf(item(1, collected = false, left = true)), logSigned = true, mode = SimMode.PRACTICE,
+            found = 1, total = null, needsConclusion = false, isCase = true, classified = 1, openQuestions = "Lab comparison of the print")
+        assertTrue(ok.isEmpty())
+        val notSent = reportChecks(listOf(item(1).copy(handedTo = null)), logSigned = true, mode = SimMode.PRACTICE,
+            found = 1, total = null, needsConclusion = false, isCase = true, classified = 0)
+        assertTrue(notSent.any { it.level == CheckLevel.FIX && "not handed over" in it.text })
+        assertTrue(notSent.any { it.level == CheckLevel.NOTE && "how any item relates" in it.text })
+        assertTrue(notSent.any { it.level == CheckLevel.NOTE && "still needs confirmation" in it.text })
     }
 
     @Test fun flagsFixableAndNotes() {
         val checks = reportChecks(
             listOf(item(1, packaged = false), item(2, collected = false), item(3, documented = false, contaminated = true)),
             logSigned = false, mode = SimMode.PRACTICE, found = 3, total = 5,
-            needsConclusion = false, isCase = false, supportingEvidence = 0,
+            needsConclusion = false, isCase = false, classified = 0, sceneShots = 0,
         )
         val fix = checks.filter { it.level == CheckLevel.FIX }.map { it.text }
         assertTrue(fix.any { "scene entry log" in it })
@@ -53,11 +66,12 @@ class CaseReportTest {
         val notes = checks.filter { it.level == CheckLevel.NOTE }.map { it.text }
         assertTrue(notes.any { "fully documented" in it })
         assertTrue(notes.any { "without gloves" in it })
+        assertTrue(notes.any { "overall photos" in it })
     }
 
     @Test fun gradedCasesDontRevealCountsOrContamination() {
         val checks = reportChecks(listOf(item(1, contaminated = true)), logSigned = true, mode = SimMode.ASSESSMENT,
-            found = 1, total = 4, needsConclusion = false, isCase = true, supportingEvidence = 1)
+            found = 1, total = 4, needsConclusion = false, isCase = true, classified = 1)
         assertTrue(checks.none { "of 4" in it.text || "gloves" in it.text })
     }
 }

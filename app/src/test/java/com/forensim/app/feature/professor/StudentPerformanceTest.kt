@@ -51,13 +51,22 @@ class StudentPerformanceTest {
         assertEquals(2, p.attempts)
     }
 
-    @Test fun csvHasSummaryAndEscapedCells() {
-        val csv = studentCsv(studentReportCard(data, k, "s1", now), now)
-        assertTrue(csv.startsWith("Student,\"Ana, Cruz\""))
-        assertTrue(csv.contains("Lessons completed,1/2"))
-        assertTrue(csv.contains("Category,Item,Status,Score,Max score,Percent,Attempts,Date"))
-        assertTrue(csv.contains("Graded quiz,Quiz g1,Submitted late,8,10,80.0%,1,"))
-        assertTrue(csv.contains("Practice quiz,Quiz p1,Best of 2,9,10,90.0%,2,"))
-        assertTrue(csv.contains("Lesson,2. Lesson 2,Not completed"))
+    @Test fun workbookHasSummaryAndTypedCells() {
+        val book = studentWorkbook(studentReportCard(data, k, "s1", now), now)
+        val rows = book.allSheets.single().values
+        fun row(first: Any) = rows.first { r -> r.firstOrNull().let { (it as? com.forensim.app.core.export.XlsxStyled)?.value ?: it } == first }
+        assertEquals("Ana, Cruz", row("Student")[1])
+        assertEquals("1/2", row("Lessons completed")[1])
+        assertTrue(rows.any { it == listOf("Category", "Item", "Status", "Score", "Max score", "Percent", "Attempts", "Date") })
+        val graded = row("Graded quiz")
+        assertEquals(listOf("Graded quiz", "Quiz g1", "Submitted late", 8.0, 10.0), graded.take(5))
+        assertEquals(0.8, (graded[5] as com.forensim.app.core.export.XlsxPercent).fraction, 1e-9)
+        val practice = row("Practice quiz")
+        assertEquals("Best of 2", practice[2])
+        assertEquals(2, practice[6])
+        assertTrue(rows.any { it.take(3) == listOf("Lesson", "2. Lesson 2", "Not completed") })
+        // Writes a real .xlsx (zip) file.
+        val bytes = book.toByteArray()
+        assertTrue(com.forensim.app.core.export.XlsxReader.isXlsx(bytes))
     }
 }

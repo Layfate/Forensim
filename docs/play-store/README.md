@@ -5,7 +5,7 @@
    - Terms: `https://layfate.github.io/Forensim/legal/terms-of-use.html`
    - Account deletion: `https://layfate.github.io/Forensim/legal/delete-account.html`
    After editing `LegalScreens.kt`, run `python docs/legal/build_legal_html.py` to regenerate.
-2. **Upload key**: already in `C:\Users\corti\Documents\Forensimkeys` (never in the repo); the
+2. **Upload key**: already in `C:\Users\corti\Documents\Keys\Forensimkeys` (never in the repo); the
    release build signs with it. Enrol in Play App Signing. To let GitHub-APK users update from Play
    (and the reverse), choose to upload this key as the *app signing key* during setup instead of
    letting Google generate one; this choice is permanent.

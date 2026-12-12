@@ -95,6 +95,9 @@ import com.forensim.app.core.model.Quiz
 import com.forensim.app.core.model.QuizAttempt
 import com.forensim.app.core.model.SimulationAttempt
 import com.forensim.app.core.model.UserAccount
+import com.forensim.app.core.model.closesAt
+import com.forensim.app.core.model.formatQuizTime
+import com.forensim.app.core.model.opensAt
 import com.forensim.app.core.network.ApiException
 import com.forensim.app.ui.appViewModel
 import kotlinx.coroutines.async
@@ -132,6 +135,19 @@ data class StudentDashboard(
         }
 
     val practiceQuizzes: List<Quiz> get() = quizzes.filter { !it.isGraded }
+
+    /** The graded quiz to do first: one already started, else the nearest deadline, else the next to open. */
+    fun upNext(now: java.time.Instant = java.time.Instant.now()): Quiz? {
+            val pending = pendingGraded
+            pending.filter { q -> attempts.any { it.quizId == q.id && it.status == "in_progress" } }
+                .minByOrNull { it.closesAt ?: java.time.Instant.MAX }?.let { return it }
+            return pending.filter { it.window(now) == QuizWindow.OPEN }.minByOrNull { it.closesAt ?: java.time.Instant.MAX }
+                ?: pending.filter { it.window(now) == QuizWindow.NOT_YET_OPEN }.minByOrNull { it.opensAt ?: java.time.Instant.MAX }
+        }
+
+    /** The student's class a quiz belongs to, if known. */
+    fun classOf(q: Quiz): com.forensim.app.core.model.SubjectClass? =
+        subjects.firstOrNull { !it.pending && q.isInClass(it.classId) } ?: subjects.firstOrNull { !it.pending && it.moduleId == q.moduleId }
 
     /**
      * Key terms from the student's unlocked lessons (or the built-in set before any are unlocked).
@@ -314,17 +330,29 @@ class StudentDashboardViewModel(private val c: AppContainer) : ViewModel() {
         )
     }
 
-    fun join(code: String) {
+    /** Confirmation after joining from Home ("Request sent…" / "You joined…"); tap to dismiss. */
+    var joinMessage by mutableStateOf<String?>(null)
+
+    fun clearJoinError() { joinError = null }
+
+    fun join(code: String, onJoined: () -> Unit = {}) {
         if (joinBusy) return
         joinError = null
-        if (code.isBlank()) { joinError = "Enter the code from your professor."; return }
+        val clean = com.forensim.app.feature.classes.ClassCodes.clean(code)
+        com.forensim.app.feature.classes.ClassCodes.problem(clean)?.let { joinError = it; return }
+        val subjects = (state as? Load.Ready)?.data?.subjects
+        com.forensim.app.feature.classes.ClassCodes.alreadyJoined(clean, subjects)?.let { joinError = it; return }
         joinBusy = true
         viewModelScope.launch {
             try {
-                c.learning.joinClass(code.trim())
+                val enrollment = c.learning.joinClass(clean)
+                val joined = runCatching { c.learning.mySubjectClasses().value }.getOrNull()?.firstOrNull { it.classId == enrollment.classId }
+                joinMessage = com.forensim.app.feature.classes.ClassCodes.joinedMessage(enrollment.status, joined)
+                onJoined()
                 load()
-            } catch (e: ApiException) {
-                joinError = e.message
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                joinError = com.forensim.app.feature.classes.ClassCodes.joinError(e, clean)
             } finally {
                 joinBusy = false
             }
@@ -377,17 +405,16 @@ fun HomeScreen(
             val scoredCases = d.simAttempts.filter { it.status == "scored" }
             WorkspaceList(Modifier.padding(padding)) {
                 item("welcome") {
-                    // The greeting lives in the HomeHeader above; the list opens on the progress card.
-                    ProgressStrip(
-                        lessons = "$doneLessons/$totalLessons",
-                        lessonFraction = if (totalLessons == 0) 0f else doneLessons / totalLessons.toFloat(),
-                        average = avg,
-                        cases = scoredCases.size.toString(),
-                    )
-                    Spacer(Modifier.height(Spacing.sm))
+                    // The greeting lives in the HomeHeader above. Graded work comes first; progress follows it.
                     OfflineBanner(fromCache, vm::load)
                     // Admin announcement (system_settings.system_notice); hidden when blank.
                     d.notice?.let { Banner(it, Tone.NEUTRAL, com.forensim.app.core.designsystem.PhIcons.Megaphone) }
+                }
+                vm.joinMessage?.let { m ->
+                    item("join-result") {
+                        Banner(m, Tone.SUCCESS, modifier = Modifier.clickable(onClickLabel = "Dismiss") { vm.joinMessage = null })
+                        Spacer(Modifier.height(Spacing.sm))
+                    }
                 }
                 // Class membership news (approved, declined, removed): shown once on Home until tapped.
                 vm.unread.filter { it.kind == "join_result" }.forEach { n ->
@@ -407,7 +434,65 @@ fun HomeScreen(
                         onDismissAll = { vm.markRead() })
                     Spacer(Modifier.height(Spacing.sm))
                 }
-                if (d.subjects.isEmpty() && !fromCache) item("join") { JoinClassCard(vm) }
+                if (d.subjects.isEmpty() && !fromCache) item("join") { JoinClassCard(vm, first = true) }
+                // The graded quiz to do first (started, or the nearest deadline): class, due date, Start or Resume.
+                val upNext = d.upNext()
+                upNext?.let { q ->
+                    item("up-next") {
+                        val started = d.attempts.any { it.quizId == q.id && it.status == "in_progress" }
+                        val notYet = q.window() == QuizWindow.NOT_YET_OPEN
+                        val due = when {
+                            notYet -> stringResource(R.string.opens_date, formatQuizTime(q.opensAt!!))
+                            else -> q.closesAt?.let { stringResource(R.string.due_date, formatQuizTime(it)) } ?: stringResource(R.string.no_due_date)
+                        }
+                        Spacer(Modifier.height(Spacing.sm))
+                        FeaturePanel(
+                            title = q.title,
+                            description = listOfNotNull(d.classOf(q)?.let { com.forensim.app.feature.classes.ClassCodes.label(it) }, due).joinToString("\n"),
+                            icon = com.forensim.app.core.designsystem.PhIcons.Exam,
+                            category = stringResource(R.string.up_next) + " · " + stringResource(R.string.graded_quiz),
+                            actionLabel = stringResource(when { started -> R.string.resume_quiz; notYet -> R.string.view_quiz; else -> R.string.start_quiz }),
+                            onClick = { openQuiz(q.id) },
+                            compact = true,
+                        )
+                    }
+                }
+                val otherGraded = d.pendingGraded.filter { it.id != upNext?.id }
+                if (otherGraded.isNotEmpty()) {
+                    item("graded-header") { SectionHeader(stringResource(R.string.graded_work)) }
+                    items(otherGraded, key = { "graded:${it.id}" }) { q ->
+                        val open = d.attempts.any { it.quizId == q.id && it.status == "in_progress" }
+                        val notYet = q.window() == QuizWindow.NOT_YET_OPEN
+                        ForensimCard(onClick = { openQuiz(q.id) }, modifier = Modifier.padding(bottom = Spacing.xs)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm), verticalAlignment = Alignment.CenterVertically) {
+                                com.forensim.app.core.designsystem.NeutralIconTile(com.forensim.app.core.designsystem.PhIcons.Exam, size = 40.dp)
+                                Column(Modifier.weight(1f)) {
+                                    Text(q.title, style = MaterialTheme.typography.titleMedium)
+                                    d.classOf(q)?.let {
+                                        Text(com.forensim.app.feature.classes.ClassCodes.label(it), style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    val minutes = q.timeLimitSeconds?.let { stringResource(R.string.min_short, it / 60) + " · " }.orEmpty()
+                                    val schedule = q.scheduleLine() ?: stringResource(R.string.quiz_open_now)
+                                    Text(minutes + schedule, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                StatusChip(
+                                    when { open -> stringResource(R.string.in_progress); notYet -> stringResource(R.string.quiz_upcoming); else -> stringResource(R.string.due) },
+                                    when { open -> Tone.ATTENTION; notYet -> Tone.NEUTRAL; else -> Tone.PRIMARY },
+                                )
+                            }
+                        }
+                    }
+                }
+                item("progress") {
+                    Spacer(Modifier.height(Spacing.sm))
+                    ProgressStrip(
+                        lessons = "$doneLessons/$totalLessons",
+                        lessonFraction = if (totalLessons == 0) 0f else doneLessons / totalLessons.toFloat(),
+                        average = avg,
+                        cases = scoredCases.size.toString(),
+                    )
+                }
                 d.nextLesson?.let { lesson ->
                     item("continue") {
                         val module = d.modules.firstOrNull { it.id == lesson.moduleId }
@@ -439,7 +524,22 @@ fun HomeScreen(
                 val waiting = d.subjects.filter { it.pending }
                 if (waiting.isNotEmpty()) item("waiting") {
                     Spacer(Modifier.height(Spacing.sm))
-                    Banner("Waiting for your professor to approve: " + waiting.joinToString(", ") { it.title }, Tone.ATTENTION, com.forensim.app.core.designsystem.PhIcons.Hourglass)
+                    // Each request sent and not yet approved, with its status.
+                    ForensimCard {
+                        waiting.forEachIndexed { i, s ->
+                            if (i > 0) Spacer(Modifier.height(Spacing.sm))
+                            androidx.compose.foundation.layout.FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                                verticalArrangement = Arrangement.spacedBy(Spacing.xs),
+                                itemVerticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(com.forensim.app.feature.classes.ClassCodes.label(s), style = MaterialTheme.typography.titleSmall)
+                                StatusChip(stringResource(R.string.pending_approval), Tone.ATTENTION)
+                            }
+                        }
+                        Text(stringResource(R.string.pending_classes_note), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = Spacing.sm))
+                    }
                 }
                 val joined = d.subjects.filterNot { it.pending }
                 if (joined.isNotEmpty()) item("subjects") {
@@ -453,28 +553,8 @@ fun HomeScreen(
                         }
                     }
                 }
-                if (d.pendingGraded.isNotEmpty()) {
-                    item("graded-header") { SectionHeader(stringResource(R.string.graded_work)) }
-                    items(d.pendingGraded, key = { "graded:${it.id}" }) { q ->
-                        val open = d.attempts.any { it.quizId == q.id && it.status == "in_progress" }
-                        val notYet = q.window() == QuizWindow.NOT_YET_OPEN
-                        ForensimCard(onClick = { openQuiz(q.id) }) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm), verticalAlignment = Alignment.CenterVertically) {
-                                com.forensim.app.core.designsystem.NeutralIconTile(com.forensim.app.core.designsystem.PhIcons.Exam, size = 40.dp)
-                                Column(Modifier.weight(1f)) {
-                                    Text(q.title, style = MaterialTheme.typography.titleMedium)
-                                    val minutes = q.timeLimitSeconds?.let { stringResource(R.string.min_short, it / 60) + " · " }.orEmpty()
-                                    val schedule = q.scheduleLine() ?: stringResource(R.string.quiz_open_now)
-                                    Text(minutes + schedule, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                StatusChip(
-                                    when { open -> stringResource(R.string.in_progress); notYet -> stringResource(R.string.quiz_upcoming); else -> stringResource(R.string.due) },
-                                    when { open -> Tone.ATTENTION; notYet -> Tone.NEUTRAL; else -> Tone.PRIMARY },
-                                )
-                            }
-                        }
-                    }
-                }
+                // Already in a class: joining another stays one tap away.
+                if (d.subjects.isNotEmpty() && !fromCache) item("join-more") { JoinClassCard(vm, first = false) }
                 item("term") {
                     // Re-picked when the date changes (midnight, or reopening the app the next day).
                     val today by rememberToday()
@@ -526,26 +606,51 @@ fun HomeScreen(
 }
 
 
+/**
+ * Join a class with its code. [first]: the student has no class yet ("Have a class code?");
+ * otherwise "Join another class". The field and button share a row when there is room and stack
+ * full width on a narrow screen or with large text.
+ */
 @Composable
-private fun JoinClassCard(vm: StudentDashboardViewModel) {
+private fun JoinClassCard(vm: StudentDashboardViewModel, first: Boolean) {
     var code by rememberSaveable { mutableStateOf("") }
     Spacer(Modifier.height(Spacing.sm))
     ForensimCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = Spacing.md, vertical = Spacing.sm)) {
-        Text(stringResource(R.string.have_code), style = MaterialTheme.typography.titleSmall)
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+        Text(stringResource(if (first) R.string.have_code else R.string.join_another_class), style = MaterialTheme.typography.titleSmall,
+            modifier = Modifier.padding(bottom = Spacing.xs))
+        val field: @Composable (Modifier) -> Unit = { m ->
             OutlinedTextField(
-                value = code, onValueChange = { code = it.uppercase().filter { ch -> ch.isLetterOrDigit() || ch == '-' }.take(16) },
-                placeholder = { Text(stringResource(R.string.join_code)) }, singleLine = true,
+                value = code, onValueChange = { code = com.forensim.app.feature.classes.ClassCodes.clean(it); vm.clearJoinError() },
+                label = { Text(stringResource(R.string.class_code_label)) },
+                supportingText = { Text(vm.joinError ?: stringResource(R.string.class_code_help)) },
+                singleLine = true,
                 isError = vm.joinError != null,
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
-                modifier = Modifier.weight(1f),
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters,
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Ascii, autoCorrectEnabled = false,
+                    imeAction = androidx.compose.ui.text.input.ImeAction.Go),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onGo = { vm.join(code) { code = "" } }),
+                modifier = m,
             )
-            com.forensim.app.core.designsystem.Button(onClick = { vm.join(code) }, enabled = code.isNotBlank() && !vm.joinBusy,
-                modifier = Modifier.height(56.dp)) {
+        }
+        val button: @Composable (Modifier) -> Unit = { m ->
+            com.forensim.app.core.designsystem.Button(onClick = { vm.join(code) { code = "" } }, enabled = code.isNotBlank() && !vm.joinBusy,
+                modifier = m.heightIn(min = 56.dp)) {
                 Text(if (vm.joinBusy) "…" else stringResource(R.string.join))
             }
         }
-        vm.joinError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 4.dp)) }
+        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+            if (com.forensim.app.core.designsystem.tight(maxWidth)) {
+                Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                    field(Modifier.fillMaxWidth())
+                    button(Modifier.fillMaxWidth())
+                }
+            } else {
+                Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                    field(Modifier.weight(1f))
+                    button(Modifier.padding(top = 8.dp))
+                }
+            }
+        }
     }
 }
 

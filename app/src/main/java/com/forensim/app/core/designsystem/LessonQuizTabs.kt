@@ -4,6 +4,10 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import com.forensim.app.R
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -56,28 +60,58 @@ fun ClassSectionTabs(
     pendingRequests: Int = 0,
     modifier: Modifier = Modifier,
 ) {
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-        if (onOpenChat != null || students != null) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                onOpenChat?.let { open ->
-                    TabButton("Chats", null, Icons.Outlined.Forum, selected = false, Modifier.weight(1f), arrow = true, onClick = open)
-                }
-                students?.let { n ->
-                    TabButton("Students", n, Icons.Outlined.Group, selected = section == ClassSection.STUDENTS, Modifier.weight(1f),
-                        alert = pendingRequests > 0, alertLabel = "$pendingRequests join request${if (pendingRequests == 1) "" else "s"} waiting") {
-                        onSelect(ClassSection.STUDENTS)
+    val chats = stringResource(R.string.chats)
+    val studentsLabel = stringResource(R.string.students)
+    val lessonsLabel = stringResource(R.string.lessons)
+    val quizzesLabel = stringResource(R.string.quizzes)
+    val waiting = pluralStringResource(R.plurals.join_requests_waiting, pendingRequests, pendingRequests)
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        // Side by side when two fit; one per row, full width, on a narrow screen or with large
+        // text, so labels and counts are never cut off.
+        val stacked = tight(maxWidth)
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+            if (onOpenChat != null || students != null) {
+                AdaptiveRow(stacked) { m ->
+                    onOpenChat?.let { open ->
+                        TabButton(chats, null, Icons.Outlined.Forum, selected = false, m, arrow = true, onClick = open)
+                    }
+                    students?.let { n ->
+                        TabButton(studentsLabel, n, Icons.Outlined.Group, selected = section == ClassSection.STUDENTS, m,
+                            alert = pendingRequests > 0, alertLabel = waiting) {
+                            onSelect(ClassSection.STUDENTS)
+                        }
                     }
                 }
             }
-        }
-        Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-            TabButton("Lessons", lessons, Icons.AutoMirrored.Outlined.MenuBook, selected = section == ClassSection.LESSONS, Modifier.weight(1f)) {
-                onSelect(ClassSection.LESSONS)
+            AdaptiveRow(stacked, Modifier.selectableGroup()) { m ->
+                TabButton(lessonsLabel, lessons, Icons.AutoMirrored.Outlined.MenuBook, selected = section == ClassSection.LESSONS, m) {
+                    onSelect(ClassSection.LESSONS)
+                }
+                TabButton(quizzesLabel, quizzes, Icons.Outlined.Quiz, selected = section == ClassSection.QUIZZES, m) {
+                    onSelect(ClassSection.QUIZZES)
+                }
             }
-            TabButton("Quizzes", quizzes, Icons.Outlined.Quiz, selected = section == ClassSection.QUIZZES, Modifier.weight(1f)) {
-                onSelect(ClassSection.QUIZZES)
-            }
         }
+    }
+}
+
+/**
+ * True when two controls side by side would be too narrow for their label and count: each needs
+ * about 150 dp at normal text size, growing with the text size setting.
+ */
+@Composable
+internal fun tight(width: androidx.compose.ui.unit.Dp): Boolean {
+    val scale = androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceAtLeast(1f)
+    return width / 2 < 150.dp * scale
+}
+
+/** A row of equal controls, or a column of full-width ones when [stacked]. */
+@Composable
+private fun AdaptiveRow(stacked: Boolean, modifier: Modifier = Modifier, content: @Composable (Modifier) -> Unit) {
+    if (stacked) {
+        Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Spacing.sm)) { content(Modifier.fillMaxWidth()) }
+    } else {
+        Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) { content(Modifier.weight(1f)) }
     }
 }
 
@@ -149,12 +183,21 @@ private fun TabButton(
 @Composable
 fun QuizKindTabs(graded: Boolean, gradedCount: Int, practiceCount: Int, onSelect: (graded: Boolean) -> Unit, modifier: Modifier = Modifier) {
     val cs = MaterialTheme.colorScheme
-    Row(
-        modifier.fillMaxWidth().background(cs.surfaceContainerHighest, RoundedCornerShape(12.dp)).padding(4.dp).selectableGroup(),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        KindSegment("Graded", gradedCount, selected = graded, Modifier.weight(1f)) { onSelect(true) }
-        KindSegment("Practice", practiceCount, selected = !graded, Modifier.weight(1f)) { onSelect(false) }
+    val gradedLabel = stringResource(R.string.quiz_kind_graded)
+    val practiceLabel = stringResource(R.string.quiz_kind_practice)
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val box = Modifier.fillMaxWidth().background(cs.surfaceContainerHighest, RoundedCornerShape(12.dp)).padding(4.dp).selectableGroup()
+        if (tight(maxWidth)) {
+            Column(box, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                KindSegment(gradedLabel, gradedCount, selected = graded, Modifier.fillMaxWidth()) { onSelect(true) }
+                KindSegment(practiceLabel, practiceCount, selected = !graded, Modifier.fillMaxWidth()) { onSelect(false) }
+            }
+        } else {
+            Row(box, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                KindSegment(gradedLabel, gradedCount, selected = graded, Modifier.weight(1f)) { onSelect(true) }
+                KindSegment(practiceLabel, practiceCount, selected = !graded, Modifier.weight(1f)) { onSelect(false) }
+            }
+        }
     }
 }
 

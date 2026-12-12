@@ -37,6 +37,15 @@ enum class SimMode(val key: String) {
 /** Biological evidence degrades in plastic: it must be dried and packaged in paper. */
 private val BIOLOGICAL = setOf(EvidenceType.BLOODSTAIN, EvidenceType.HAIR_FIBER, EvidenceType.BLUNT_WEAPON)
 
+/** Photo id prefix for overall photos of the scene (not of an item). */
+const val SCENE_ID = "scene"
+/** Longest note, recipient name or open-questions text kept in the log. */
+private const val NOTE_MAX = 200
+private const val OPEN_QUESTIONS_MAX = 600
+/** Overall photos of the scene to take before the first marker goes down. */
+const val SCENE_SHOTS_WANTED = 2
+const val DEFAULT_LEAVE_NOTE = "Possible connection, relevance uncertain."
+
 /**
  * The three required training parts, played in order in the training scene. Each part teaches
  * one stage of scene processing and has its own completion rule (see SimulationGame.trainingDone).
@@ -67,10 +76,65 @@ class EvidenceRecord(val placed: PlacedEvidence) {
     var contaminated = false
     var collectedAt: Instant? = null
     var packagedAt: Instant? = null
+    /** Documented and deliberately left where it was found, with the investigator's note. */
+    var leftInPlace = false
+    var leftNote: String? = null
+    /** Collected with gloves that had already handled another item. */
+    var glovesReused = false
+    /** Evidence handoff: who received the sealed package, when, and the seal condition recorded. */
+    var handedTo: String? = null
+    var handedAt: Instant? = null
+    var sealRecorded: String? = null
 
     val documented get() = markerNumber != null && photographed && scalePhotographed
     val inScene get() = collectTool == null
+    val handedOver get() = handedTo != null
 }
+
+/** Seal condition of a package as it really is, and what checking it shows. */
+data class SealCheck(val condition: String, val description: String) {
+    val intact: Boolean get() = condition == SEAL_INTACT
+
+    companion object {
+        const val SEAL_INTACT = "intact"
+        const val SEAL_DAMAGED = "damaged"
+    }
+}
+
+/** How a cited item relates to the conclusion, in the case report. */
+enum class Relation(val key: String, val label: String) {
+    // Wire keys stay the same; labels use forensic reporting terms.
+    SUPPORTS("supports", "Supports"),
+    CONTRADICTS("contradicts", "Contradicts"),
+    UNCERTAIN("uncertain", "Inconclusive");
+
+    companion object {
+        fun from(key: String?) = entries.firstOrNull { it.key == key }
+    }
+}
+
+/**
+ * The investigation in three stages. Progress follows the stages, never the number of items, so it
+ * gives no clue about which items matter.
+ */
+enum class CaseStage(val number: Int, val label: String) {
+    DOCUMENT_SCENE(1, "Document scene"),
+    PROCESS_EVIDENCE(2, "Process evidence"),
+    SUBMIT_REPORT(3, "Submit report");
+
+    companion object { const val COUNT = 3 }
+}
+
+/** A collected item on the packaging bench: what it is, how it was collected, and for the label. */
+data class PackagingSubject(
+    val evidenceId: String,
+    val type: com.forensim.app.engine.scene.EvidenceType,
+    val itemNumber: Int?,
+    /** Swab, lift card or cast instead of the item itself, depending on how it was collected. */
+    val collectTool: Tool?,
+    val investigator: String,
+    val collectedAt: Instant?,
+)
 
 data class CustodyEntry(
     val evidenceId: String,
@@ -83,6 +147,10 @@ data class CustodyEntry(
     val packaging: String?,
     val sealedAt: Instant?,
     val contaminated: Boolean,
+    val handedTo: String? = null,
+    val handedAt: Instant? = null,
+    val sealRecorded: String? = null,
+    val glovesReused: Boolean = false,
 )
 
 /**
@@ -103,6 +171,11 @@ data class ReportItem(
     val packaging: String?,
     val sealedAt: Instant?,
     val contaminated: Boolean,
+    /** Documented and left where it was found, with the investigator's note. */
+    val leftInPlace: Boolean = false,
+    val note: String? = null,
+    val handedTo: String? = null,
+    val glovesReused: Boolean = false,
 ) {
     val collected: Boolean get() = collectionMethod != null
     val documented: Boolean get() = marked && photographed && scalePhotographed
@@ -128,6 +201,12 @@ sealed interface GuideTarget {
     data class ToolChip(val tool: Tool) : GuideTarget
     /** Open the inventory and seal [evidenceId] in [tool]. */
     data class Package(val evidenceId: String, val tool: Tool) : GuideTarget
+    /** Photograph the whole scene (the scene-photo button, camera selected). */
+    data object SceneShot : GuideTarget
+    /** Change gloves before touching the next item. */
+    data object ChangeGloves : GuideTarget
+    /** Open the inventory and hand the sealed evidence over. */
+    data object Handoff : GuideTarget
     /** Open the menu and finish with the case report. */
     data object Report : GuideTarget
     data object FinishPart : GuideTarget
@@ -153,8 +232,20 @@ data class HudState(
     val inventory: List<CustodyEntry> = emptyList(),
     val awaitingPackaging: List<String> = emptyList(),
     val reportSubmitted: Boolean = false,
-    /** Every item is collected and packaged: the HUD offers "Submit report". */
+    /** Training: every item is collected and packaged. */
     val allPackaged: Boolean = false,
+    /** Where the investigation is (Document scene, Process evidence, Submit report). */
+    val stage: CaseStage = CaseStage.DOCUMENT_SCENE,
+    /** Overall photos of the scene taken so far. */
+    val sceneShots: Int = 0,
+    /** The item the gloves on now have already collected ("Item 2"), or null for a fresh pair. */
+    val glovesUsedOn: String? = null,
+    /** Sealed packages not yet handed over. */
+    val awaitingHandoff: List<String> = emptyList(),
+    /** Something was handed over and nothing is waiting to be packaged or handed over: the HUD offers the report. */
+    val readyToReport: Boolean = false,
+    /** The focused item can be documented and left in place (it is in the scene, not yet left). */
+    val canLeaveFocused: Boolean = false,
     /** Compass heading (8-wise) plus the wall the exit door is on, for orientation. */
     val heading: String = "N",
     val doorWall: String = "S",
@@ -194,11 +285,24 @@ sealed interface GameAction {
     data object Interact : GameAction
     data class SelectTool(val tool: Tool) : GameAction
     data object ToggleGloves : GameAction
+    /** Gloves off into the waste bag and a fresh pair on (between items). */
+    data object ChangeGloves : GameAction
+    /** Open the viewfinder for an overall photo of the scene (no item targeted). */
+    data object PhotographScene : GameAction
+    /** Document the item where it lies, note why, and leave it in place. */
+    data class LeaveInPlace(val evidenceId: String, val note: String) : GameAction
+    /** Hand the sealed packages over: who received them and the seal condition recorded for each. */
+    data class Handoff(val recipient: String, val seals: Map<String, String>) : GameAction
     data class Package(val evidenceId: String, val tool: Tool) : GameAction
     data object Recenter : GameAction
     data object SubmitReport : GameAction
-    /** Case report conclusion: what happened and which collected items support it. */
-    data class Conclude(val caseType: String, val evidenceIds: List<String>) : GameAction
+    /**
+     * Case report conclusion: what happened ([caseType], or [INSUFFICIENT]), how each cited item
+     * relates to it, and what still needs confirmation.
+     */
+    data class Conclude(val caseType: String, val reasoning: Map<String, Relation>, val openQuestions: String = "") : GameAction {
+        companion object { const val INSUFFICIENT = "insufficient" }
+    }
     /** Shutter pressed in the viewfinder; [image] is the captured frame (JPEG), if any. */
     class TakePhoto(val image: ByteArray?) : GameAction
     /** Viewfinder closed without a usable photo. */
@@ -253,6 +357,10 @@ class SimulationGame(
     private var nextMarker = 1
     private var tool = Tool.MARKER
     private var gloves = false
+    /** The item the gloves on now already collected (a used pair), or null for a fresh pair. */
+    private var gloveUsedBy: String? = null
+    /** Overall photos of the scene taken so far. */
+    private var sceneShots = 0
     private var logSigned = false
     private var submitted = false
     private var focus: Target? = null
@@ -278,10 +386,28 @@ class SimulationGame(
     private var hudDirty = true
     private var sinceHud = 0f
 
-    private val _hud = MutableStateFlow(HudState(total = if (mode == SimMode.ASSESSMENT) null else records.size))
+    private val _hud = MutableStateFlow(HudState(total = countedTotal()))
     val hud: StateFlow<HudState> = _hud.asStateFlow()
 
     @Volatile var renderSnapshot: RenderSnapshot = buildRenderSnapshot(); private set
+
+    init {
+        // The investigation starts once first responders have made the scene safe and taped it off.
+        // Graded runs give no coaching at all: the briefing says it instead.
+        if (trainingPart == null && mode.coaching) {
+            say("First responders have secured the scene and taped it off. Sign the entry log at the door, then photograph the scene as you find it.",
+                CoachTone.INFO)
+        }
+    }
+
+    /**
+     * Item totals are shown only in training, where every item is meant to be processed. In cases,
+     * a total would turn the scene into a checklist and hint at what matters.
+     */
+    private fun countedTotal(): Int? = if (trainingPart != null || mode == SimMode.TUTORIAL) records.size else null
+
+    /** Items a guided run walks through: distractors are never pointed out. */
+    private fun guidedItems() = records.values.filter { !it.placed.type.redHerring && !it.leftInPlace }.sortedBy { it.placed.id }
 
     private sealed interface Target {
         data class Evidence(val record: EvidenceRecord) : Target
@@ -381,15 +507,20 @@ class SimulationGame(
             is GameAction.SelectTool -> tool = a.tool
             GameAction.ToggleGloves -> {
                 gloves = !gloves
+                gloveUsedBy = null
                 record(if (gloves) "don_gloves" else "remove_gloves", null, null)
                 if (mode.coaching) say(if (gloves) "Gloves on." else "Gloves removed.", CoachTone.INFO)
             }
+            GameAction.ChangeGloves -> changeGloves()
+            GameAction.PhotographScene -> if (photo == null) openScenePhoto()
+            is GameAction.LeaveInPlace -> leaveInPlace(a.evidenceId, a.note)
+            is GameAction.Handoff -> handoff(a.recipient, a.seals)
             GameAction.Recenter -> player.recenterPitch()
             GameAction.Interact -> if (photo == null) interact()
             is GameAction.TakePhoto -> takePhoto(a.image)
             GameAction.CancelPhoto -> closePhoto()
             is GameAction.Package -> packageItem(a.evidenceId, a.tool)
-            is GameAction.Conclude -> conclude(a.caseType, a.evidenceIds)
+            is GameAction.Conclude -> conclude(a.caseType, a.reasoning, a.openQuestions)
             GameAction.SubmitReport -> {
                 submitted = true
                 record("submit_report", null, null)
@@ -400,6 +531,8 @@ class SimulationGame(
     }
 
     private fun interact() {
+        // With the camera and no item under the reticle, the shot is an overall photo of the scene.
+        if (tool == Tool.CAMERA && (focus == null || focus == Target.Victim)) return openScenePhoto()
         when (val target = focus) {
             null -> if (mode.coaching) say("Aim the centre reticle at an object within reach.", CoachTone.INFO)
             Target.SceneLog -> {
@@ -463,6 +596,73 @@ class SimulationGame(
         input.photoZoom = 1f
     }
 
+    /** The viewfinder for an overall photo of the room: no item, any direction, a wide lens. */
+    private fun openScenePhoto() {
+        val room = Aabb(Vec3(0f, 0f, 0f), Vec3(layout.template.room.width, layout.template.room.height, layout.template.room.depth))
+        photo = PhotoSubject(SCENE_ID, ShotKind.SCENE, "Scene overview", room, companion = null, markerNumber = null)
+        photoActive = true
+        input.photoZoom = 1f
+    }
+
+    private fun changeGloves() {
+        if (!gloves) {
+            gloves = true
+            gloveUsedBy = null
+            record("don_gloves", null, null)
+            if (mode.coaching) say("Gloves on.", CoachTone.INFO)
+            return
+        }
+        gloveUsedBy = null
+        record("change_gloves", null, null)
+        if (mode.coaching) say("Used gloves off into the waste bag, fresh pair on.", CoachTone.SUCCESS)
+    }
+
+    private fun leaveInPlace(id: String, note: String) {
+        val r = records[id] ?: return
+        if (!r.inScene || r.state == EvidenceState.UNSEEN) return
+        val text = note.trim().take(NOTE_MAX).ifEmpty { DEFAULT_LEAVE_NOTE }
+        r.leftInPlace = true
+        r.leftNote = text
+        record("leave_in_place", id, null, mapOf("note" to JsonPrimitive(text), "location" to JsonPrimitive(r.placed.locationLabel)))
+        if (mode.coaching) {
+            say("Noted where it lies (${r.placed.locationLabel}) and left in place." +
+                if (!r.photographed) " Photograph it too, so the record shows what you saw." else "", CoachTone.INFO)
+        }
+        sceneVersion++
+    }
+
+    /** The real state of a package's seal: a blade or point needing a rigid box cuts through a bag. */
+    fun sealCheck(id: String): SealCheck? {
+        val r = records[id]?.takeIf { it.packageTool != null } ?: return null
+        val type = r.placed.type
+        val rigidOnly = type.recommendedPackaging == setOf(Tool.EVIDENCE_BOX)
+        return if (rigidOnly && r.packageTool != Tool.EVIDENCE_BOX) {
+            SealCheck(SealCheck.SEAL_DAMAGED, "The ${type.displayName.lowercase()} has pierced the ${r.packageTool!!.label.lowercase()}; the seal is broken.")
+        } else {
+            SealCheck(SealCheck.SEAL_INTACT, "Evidence tape unbroken, your signature across the seal.")
+        }
+    }
+
+    private fun handoff(recipient: String, seals: Map<String, String>) {
+        val name = recipient.trim().take(NOTE_MAX)
+        if (records.values.any { it.state == EvidenceState.COLLECTED }) {
+            return say("Package and seal every collected item before handing evidence over.", CoachTone.WARNING)
+        }
+        val due = records.values.filter { it.packageTool != null && !it.handedOver }
+        if (due.isEmpty()) return
+        val at = clock()
+        for (r in due.sortedBy { it.markerNumber ?: Int.MAX_VALUE }) {
+            val seal = seals[r.placed.id]?.takeIf { it == SealCheck.SEAL_INTACT || it == SealCheck.SEAL_DAMAGED } ?: SealCheck.SEAL_INTACT
+            r.handedTo = name
+            r.handedAt = at
+            r.sealRecorded = seal
+            record("handoff", r.placed.id, null, mapOf(
+                "recipient" to JsonPrimitive(name), "seal" to JsonPrimitive(seal), "received_at" to JsonPrimitive(at.toString())))
+        }
+        if (mode.coaching) say("Handed over to ${name.ifEmpty { "the custodian" }} and entered in the chain of custody.", CoachTone.SUCCESS)
+        sceneVersion++
+    }
+
     private fun closePhoto() {
         if (photo?.kind == ShotKind.SCALE) sceneVersion++ // the scale is picked up again
         photo = null
@@ -472,12 +672,14 @@ class SimulationGame(
 
     /** How the current view frames the open subject (zoomed field of view, live). */
     private fun currentFraming(s: PhotoSubject): Framing {
+        if (s.kind == ShotKind.SCENE) return PhotoFraming.evaluateScene(input.photoZoom)
         val fov = input.horizontalFov / input.photoZoom.coerceIn(PhotoFraming.MIN_ZOOM, PhotoFraming.MAX_ZOOM)
         return PhotoFraming.evaluate(player.eye, player.yaw, player.pitch, fov, input.viewAspect, s)
     }
 
     private fun takePhoto(image: ByteArray?) {
         val s = photo ?: return
+        if (s.kind == ShotKind.SCENE) return takeScenePhoto(s, image)
         val r = records[s.evidenceId] ?: return closePhoto()
         val framing = currentFraming(s)
         val blocking = framing.issues.firstOrNull { it.blocking }
@@ -515,13 +717,47 @@ class SimulationGame(
         sceneVersion++
     }
 
+    private fun takeScenePhoto(s: PhotoSubject, image: ByteArray?) {
+        val framing = currentFraming(s)
+        val blocking = framing.issues.firstOrNull { it.blocking }
+        if (blocking != null) {
+            lastShot = ShotResult(++shotSeq, SCENE_ID, s.kind, s.label, false, framing.quality, "This photo can't be used. ${blocking.hint}", 0)
+            say("This photo can't be used. ${blocking.hint}", CoachTone.WARNING)
+            return
+        }
+        photoCount++
+        sceneShots++
+        val id = "$SCENE_ID:$sceneShots"
+        image?.let { photos["$id/${ShotKind.SCENE.name}"] = it }
+        val markersPlaced = nextMarker - 1
+        record("photograph_scene", null, null, mapOf(
+            "photo" to JsonPrimitive(photoCount),
+            "zoom" to JsonPrimitive((input.photoZoom * 10).toInt() / 10f),
+            "heading" to JsonPrimitive(compass(player.yaw)),
+            "markers" to JsonPrimitive(markersPlaced),
+        ))
+        lastShot = ShotResult(++shotSeq, id, s.kind, "Scene overview $sceneShots", true, framing.quality, null, photoCount)
+        if (mode.coaching) {
+            say(when {
+                markersPlaced > 0 -> "Photo $photoCount recorded. Markers are already in it, so it no longer shows the scene as found: take overviews before marking."
+                sceneShots == 1 -> "Scene photo recorded as photo $photoCount. Take another from a different side before marking anything."
+                else -> "Scene photo recorded as photo $photoCount."
+            }, if (markersPlaced > 0) CoachTone.WARNING else CoachTone.SUCCESS)
+        }
+        closePhoto()
+        sceneVersion++
+    }
+
     private fun collect(r: EvidenceRecord) {
         val type = r.placed.type
+        // The gloves already touched a different item: whatever is on them can transfer.
+        val usedOn = gloveUsedBy?.takeIf { gloves && it != r.placed.id }?.let { records[it] }
         // Guided training parts don't let a mistake through: they explain it and wait for the fix.
         if (trainingPart?.guided == true) {
             val problem = when {
                 r.state != EvidenceState.DOCUMENTED && r.state != EvidenceState.DISCOVERED -> return
                 !gloves -> "Put on gloves before you touch any evidence."
+                usedOn != null -> "Change gloves first: this pair touched ${nameOf(usedOn)}, and traces could transfer to this item."
                 !r.documented -> "Not yet: document it first (marker, photograph, then photograph with scale). Once moved, its original position is lost."
                 tool != type.recommendedCollect -> "Wrong tool for a ${type.displayName.lowercase()}. Use the ${type.recommendedCollect.label}: ${type.collectTip}"
                 else -> null
@@ -533,16 +769,36 @@ class SimulationGame(
         }
         r.collectTool = tool
         r.collectedAt = clock()
-        r.contaminated = !gloves
+        r.contaminated = !gloves || usedOn != null
+        r.glovesReused = gloves && usedOn != null
         r.state = EvidenceState.COLLECTED
+        r.leftInPlace = false
+        if (gloves) gloveUsedBy = r.placed.id
         record("collect", r.placed.id, tool.key)
         if (mode.coaching) {
             when {
                 !gloves -> say("Collected without gloves: the ${type.displayName.lowercase()} may now be contaminated.", CoachTone.WARNING)
+                usedOn != null -> say("These gloves had already handled ${nameOf(usedOn)}: traces may have transferred. Change gloves between items.", CoachTone.WARNING)
                 tool != type.recommendedCollect -> say("That technique isn't suited to a ${type.displayName.lowercase()}. Recommended: ${type.recommendedCollect.actionLabel.lowercase()}.", CoachTone.WARNING)
                 r.documented -> say("Collected. Now open your inventory and package it.", CoachTone.SUCCESS)
             }
         }
+    }
+
+    /** What the packaging bench needs about collected item [id], or null when it isn't waiting to be packaged. */
+    fun packagingSubject(id: String): PackagingSubject? {
+        val r = records[id]?.takeIf { it.state == EvidenceState.COLLECTED } ?: return null
+        return PackagingSubject(id, r.placed.type, r.markerNumber, r.collectTool, investigatorName, r.collectedAt)
+    }
+
+    /**
+     * Guided training refuses a wrong container (as [GameAction.Package] does): the reason to show
+     * on the bench, or null when [packaging] may be used. Other modes allow any container and score it.
+     */
+    fun packagingRefusal(id: String, packaging: Tool): String? {
+        val type = records[id]?.placed?.type ?: return null
+        if (packaging in type.recommendedPackaging || trainingPart?.guided != true) return null
+        return wrongPackaging(type, packaging) + " " + type.packagingTip
     }
 
     private fun packageItem(id: String, packaging: Tool) {
@@ -576,14 +832,22 @@ class SimulationGame(
         }
     }
 
-    private fun conclude(caseType: String, evidenceIds: List<String>) {
-        val known = evidenceIds.filter { it in records }.distinct()
+    private fun conclude(caseType: String, reasoning: Map<String, Relation>, openQuestions: String) {
+        val known = reasoning.filterKeys { it in records }.toSortedMap()
         record("conclude", null, null, mapOf(
             "case_type" to JsonPrimitive(caseType.take(40)),
-            "evidence" to kotlinx.serialization.json.JsonArray(known.map { JsonPrimitive(it) }),
+            "reasoning" to kotlinx.serialization.json.JsonArray(known.map { (id, rel) ->
+                JsonObject(mapOf("evidence_id" to JsonPrimitive(id), "relation" to JsonPrimitive(rel.key)))
+            }),
+            // Older servers read only this list of supporting items.
+            "evidence" to kotlinx.serialization.json.JsonArray(known.filterValues { it == Relation.SUPPORTS }.keys.map { JsonPrimitive(it) }),
+            "open_questions" to JsonPrimitive(openQuestions.trim().take(OPEN_QUESTIONS_MAX)),
         ))
         hudDirty = true
     }
+
+    private fun nameOf(r: EvidenceRecord): String =
+        r.markerNumber?.let { "item $it (${r.placed.type.displayName.lowercase()})" } ?: r.placed.type.displayName.lowercase()
 
     // ------------------------------------------------------------------ recording
 
@@ -606,19 +870,30 @@ class SimulationGame(
             val r = e.evidenceId?.let { records[it] }
             val at = e.clientTs?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: clock()
             val tool = Tool.entries.firstOrNull { it.key == e.tool }
+            fun text(key: String) = (e.payload[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
             val kept = when (e.action) {
-                "don_gloves" -> { gloves = true; true }
-                "remove_gloves" -> { gloves = false; true }
+                "don_gloves" -> { gloves = true; gloveUsedBy = null; true }
+                "remove_gloves" -> { gloves = false; gloveUsedBy = null; true }
+                "change_gloves" -> { gloves = true; gloveUsedBy = null; true }
                 "sign_log" -> { logSigned = true; true }
+                "photograph_scene" -> { sceneShots++; true }
                 "discover" -> r != null
                 "marker" -> r != null && r.markerNumber == null && run { r.markerNumber = nextMarker++; true }
                 "photograph" -> r != null && run { r.photographed = true; true }
                 "photograph_scale" -> r != null && run { r.scalePhotographed = true; true }
+                "leave_in_place" -> r != null && r.inScene && run { r.leftInPlace = true; r.leftNote = text("note"); true }
                 "collect" -> r != null && tool != null && r.collectTool == null && run {
-                    r.collectTool = tool; r.collectedAt = at; r.contaminated = !gloves; r.state = EvidenceState.COLLECTED; true
+                    val reused = gloves && gloveUsedBy != null && gloveUsedBy != r.placed.id
+                    r.collectTool = tool; r.collectedAt = at; r.contaminated = !gloves || reused; r.glovesReused = reused
+                    r.state = EvidenceState.COLLECTED; r.leftInPlace = false
+                    if (gloves) gloveUsedBy = r.placed.id
+                    true
                 }
                 "package" -> r != null && tool != null && r.state == EvidenceState.COLLECTED && run {
                     r.packageTool = tool; r.packagedAt = at; r.state = EvidenceState.PACKAGED; true
+                }
+                "handoff" -> r != null && r.packageTool != null && !r.handedOver && run {
+                    r.handedTo = text("recipient").orEmpty(); r.handedAt = at; r.sealRecorded = text("seal"); true
                 }
                 else -> false // conclude, submit_report, anything unknown
             }
@@ -635,8 +910,24 @@ class SimulationGame(
         hudDirty = true
     }
 
-    /** How far through the case this run is (0-99; 100 once the report is submitted). */
-    fun progressPercent(): Int = CaseProgress.percent(eventLog(), records.keys)
+    /** How far through the case this run is, by stage (0-99; 100 once the report is submitted). */
+    fun progressPercent(): Int = CaseProgress.percent(eventLog())
+
+    /** The stage the investigation is at. */
+    private fun currentStage(): CaseStage = when {
+        submitted || readyToReport() -> CaseStage.SUBMIT_REPORT
+        !logSigned || (sceneShots == 0 && records.values.none { it.markerNumber != null || !it.inScene || it.leftInPlace }) -> CaseStage.DOCUMENT_SCENE
+        else -> CaseStage.PROCESS_EVIDENCE
+    }
+
+    /**
+     * The report is ready to write once something has been dealt with and every collected item is
+     * packaged and handed over. Not every item has to be collected: leaving one documented in place
+     * is a choice the report explains.
+     */
+    private fun readyToReport(): Boolean = logSigned &&
+        records.values.none { it.state == EvidenceState.COLLECTED || (it.packageTool != null && !it.handedOver) } &&
+        records.values.any { it.packageTool != null || it.leftInPlace }
 
     /** Event log for submit-simulation. Safe to call after the loop is paused. */
     fun eventLog(): List<SimEventDto> = synchronized(events) { events.toList() }
@@ -651,10 +942,14 @@ class SimulationGame(
                 location = r.placed.locationLabel,
                 collectedBy = investigatorName,
                 collectedAt = r.collectedAt!!,
-                collectionMethod = r.collectTool!!.actionLabel,
+                collectionMethod = r.collectTool!!.method,
                 packaging = r.packageTool?.label,
                 sealedAt = r.packagedAt,
                 contaminated = r.contaminated,
+                handedTo = r.handedTo,
+                handedAt = r.handedAt,
+                sealRecorded = r.sealRecorded,
+                glovesReused = r.glovesReused,
             )
         }
 
@@ -662,7 +957,7 @@ class SimulationGame(
 
     /** Items worked on, by marker number. Call only while the game loop is paused (report page). */
     fun reportItems(): List<ReportItem> = records.values
-        .filter { it.markerNumber != null || it.photographed || it.scalePhotographed || it.collectTool != null }
+        .filter { it.markerNumber != null || it.photographed || it.scalePhotographed || it.collectTool != null || it.leftInPlace }
         .sortedWith(compareBy<EvidenceRecord>({ it.markerNumber ?: Int.MAX_VALUE }, { it.placed.id }))
         .map { r ->
             ReportItem(
@@ -673,11 +968,15 @@ class SimulationGame(
                 marked = r.markerNumber != null,
                 photographed = r.photographed,
                 scalePhotographed = r.scalePhotographed,
-                collectionMethod = r.collectTool?.actionLabel,
+                collectionMethod = r.collectTool?.method,
                 collectedAt = r.collectedAt,
                 packaging = r.packageTool?.label,
                 sealedAt = r.packagedAt,
                 contaminated = r.contaminated,
+                leftInPlace = r.leftInPlace && r.collectTool == null,
+                note = r.leftNote,
+                handedTo = r.handedTo,
+                glovesReused = r.glovesReused,
             )
         }
 
@@ -688,7 +987,7 @@ class SimulationGame(
     /** Training goal for the current part; null outside training. */
     private fun trainingDone(): Boolean = when (trainingPart) {
         null -> false
-        TrainingPart.BASICS, TrainingPart.PACKAGING -> logSigned && gloves && records.values.all { it.state == EvidenceState.PACKAGED }
+        TrainingPart.BASICS, TrainingPart.PACKAGING -> logSigned && gloves && records.values.all { it.state == EvidenceState.PACKAGED && it.handedOver }
         TrainingPart.SOLO -> submitted && records.values.all { it.state == EvidenceState.PACKAGED || it.state == EvidenceState.SUBMITTED }
     }
 
@@ -696,24 +995,39 @@ class SimulationGame(
         when (val part = trainingPart) {
             // Part 3 is the test of Parts 1-2: the goal only, no step-by-step hints or arrows.
             TrainingPart.SOLO -> return if (trainingDone()) "Part 3 complete! Training is finished."
-                else "On your own now: process every item the way you learned, package it, then submit your report from the menu."
+                else "On your own now: photograph the scene, process every item the way you learned, package and hand it over, then submit your report from the menu."
             null -> if (mode != SimMode.TUTORIAL && !guided) return null
-            else -> if (trainingDone()) return "Part ${part.number} complete! Every item is collected, sealed and labelled. Tap Finish part to continue."
+            else -> if (trainingDone()) return "Part ${part.number} complete! Every item is collected, sealed, labelled and handed over. Tap Finish part to continue."
         }
         // Training and the tutorial explain why; the guided practice case only says what.
         val teach = trainingPart != null || mode == SimMode.TUTORIAL
         photo?.let { p ->
-            return if (p.kind == ShotKind.OVERALL) "Frame the whole item with its marker, then press the shutter." +
+            return when (p.kind) {
+                ShotKind.SCENE -> "Keep the lens wide and take in as much of the room as you can, then press the shutter." +
+                    if (teach) " Overall photos record the scene exactly as you found it." else ""
+                ShotKind.OVERALL -> "Frame the whole item with its marker and some of its surroundings, then press the shutter." +
                     if (teach) " Drag to aim, pinch or use the slider to zoom." else ""
-                else "Zoom in for a close-up: fill the frame with the item and the scale, then press the shutter." +
+                ShotKind.SCALE -> "Zoom in for a close-up: fill the frame with the item and the scale, then press the shutter." +
                     if (teach) " The scale lets the item be measured from the photo later." else ""
+            }
         }
         if (!logSigned) return "Walk to the clipboard stand by the door and sign the scene entry log." +
             if (teach) " Everyone who enters a scene is logged, so it is known who could have touched what." else ""
         if (!gloves) return "Put on gloves using the glove button." +
             if (teach) " Gloves stop your own DNA and fingerprints getting onto the evidence." else ""
-        val next = records.values.sortedBy { it.placed.id }.firstOrNull { it.state != EvidenceState.PACKAGED && it.state != EvidenceState.SUBMITTED }
-            ?: return if (submitted) null else "All items packaged. Open the menu and submit your case report."
+        if (sceneShots < SCENE_SHOTS_WANTED && nextMarker == 1) {
+            return "Photograph the scene as you found it: tap Scene photo and take " +
+                (if (sceneShots == 0) "two overall photos from different sides." else "one more from another side.") +
+                if (teach) " Do it before placing any marker, so the record shows the scene untouched." else ""
+        }
+        val next = guidedItems().firstOrNull { it.state != EvidenceState.PACKAGED && it.state != EvidenceState.SUBMITTED }
+        if (next == null) return when {
+            submitted -> null
+            records.values.any { it.packageTool != null && !it.handedOver } ->
+                "Hand the sealed evidence over: open the inventory, tap Hand over, enter who receives it and check each seal." +
+                    if (teach) " Every transfer goes in the chain of custody with the time and the seal's condition." else ""
+            else -> "Evidence handed over. Open the menu and submit your case report."
+        }
         val type = next.placed.type
         val name = type.displayName.lowercase()
         val collect = type.recommendedCollect
@@ -725,6 +1039,9 @@ class SimulationGame(
             !next.photographed -> "Select the Camera and photograph the $name exactly as it lies."
             !next.scalePhotographed -> "Select the Scale tool and take a close-up with a scale" +
                 if (teach) ", so its size can be measured later." else "."
+            next.collectTool == null && gloveUsedBy != null && gloveUsedBy != next.placed.id ->
+                "Change gloves before you collect the $name." +
+                    if (teach) " The pair you're wearing touched another item; a fresh pair stops traces moving between items." else ""
             next.collectTool == null -> "Collect it: select the ${collect.label} tool and ${collect.actionLabel.lowercase()}." +
                 if (teach) " ${type.collectTip}" else ""
             else -> "Open the inventory and package the $name in a${if (bag.label.first().lowercase() in "aeiou") "n" else ""} ${bag.label.lowercase()}." +
@@ -742,11 +1059,15 @@ class SimulationGame(
         if (trainingDone()) return if (trainingPart != null) GuideTarget.FinishPart else null
         if (!logSigned) return if (focus == Target.SceneLog) GuideTarget.Interact else GuideTarget.World(layout.sceneLog.center)
         if (!gloves) return GuideTarget.Gloves
-        val next = records.values.sortedBy { it.placed.id }
-            .firstOrNull { it.state != EvidenceState.PACKAGED && it.state != EvidenceState.SUBMITTED }
-            ?: return if (trainingPart == null) GuideTarget.Report else null
+        if (sceneShots < SCENE_SHOTS_WANTED && nextMarker == 1) return GuideTarget.SceneShot
+        val next = guidedItems().firstOrNull { it.state != EvidenceState.PACKAGED && it.state != EvidenceState.SUBMITTED }
+        if (next == null) {
+            if (records.values.any { it.packageTool != null && !it.handedOver }) return GuideTarget.Handoff
+            return if (trainingPart == null) GuideTarget.Report else null
+        }
         if (next.state == EvidenceState.UNSEEN) return GuideTarget.World(next.placed.bounds.center)
         if (next.state == EvidenceState.COLLECTED) return GuideTarget.Package(next.placed.id, next.placed.type.recommendedPackaging.first())
+        if (next.documented && next.collectTool == null && gloveUsedBy != null && gloveUsedBy != next.placed.id) return GuideTarget.ChangeGloves
         val aimed = (focus as? Target.Evidence)?.record === next
         if (!aimed) return GuideTarget.World(next.placed.bounds.center)
         val needed = when {
@@ -805,9 +1126,9 @@ class SimulationGame(
         }
         val interactLabel = when (f) {
             Target.SceneLog -> if (logSigned) null else "Sign scene log"
-            Target.Victim -> "Examine"
+            Target.Victim -> if (tool == Tool.CAMERA) "Photograph scene" else "Examine"
             is Target.Evidence -> if (tool.kind == ToolKind.PACKAGE) null else tool.actionLabel
-            null -> null
+            null -> if (tool == Tool.CAMERA) "Photograph scene" else null
         }
         val next = HudState(
             focus = focusInfo,
@@ -817,7 +1138,7 @@ class SimulationGame(
             logSigned = logSigned,
             found = records.values.count { it.state != EvidenceState.UNSEEN },
             packaged = records.values.count { it.state == EvidenceState.PACKAGED || it.state == EvidenceState.SUBMITTED },
-            total = if (mode == SimMode.ASSESSMENT) null else records.size,
+            total = countedTotal(),
             coach = coach,
             tutorialStep = tutorialStep(),
             guide = guide(),
@@ -826,6 +1147,12 @@ class SimulationGame(
             awaitingPackaging = records.values.filter { it.state == EvidenceState.COLLECTED }.map { it.placed.id },
             reportSubmitted = submitted,
             allPackaged = records.isNotEmpty() && records.values.all { it.state == EvidenceState.PACKAGED || it.state == EvidenceState.SUBMITTED },
+            stage = currentStage(),
+            sceneShots = sceneShots,
+            glovesUsedOn = gloveUsedBy?.takeIf { gloves }?.let { records[it] }?.let { r -> r.markerNumber?.let { "Item $it" } ?: r.placed.type.displayName },
+            awaitingHandoff = records.values.filter { it.packageTool != null && !it.handedOver }.sortedBy { it.markerNumber ?: Int.MAX_VALUE }.map { it.placed.id },
+            readyToReport = !submitted && readyToReport(),
+            canLeaveFocused = (f as? Target.Evidence)?.record?.let { it.inScene && !it.leftInPlace } == true,
             heading = compass(player.yaw),
             doorWall = layout.template.door.wall.take(1).uppercase(),
             photo = photo?.let { PhotoHud(it.label, it.kind, it.markerNumber, if (mode.coaching) currentFraming(it) else null) },
@@ -846,25 +1173,31 @@ class SimulationGame(
         if (r.markerNumber != null) parts += "marked"
         if (r.photographed) parts += "photographed"
         if (r.scalePhotographed) parts += "scaled"
+        if (r.leftInPlace) parts += "left in place"
         return if (parts.isEmpty()) "Not documented" else parts.joinToString(", ").replaceFirstChar { it.uppercase() }
     }
 }
 
 /**
- * Progress through a case, from its event log: for every item the five handling steps (marker,
- * photograph, scale photograph, collect, package), plus signing the scene log. Capped at 99 until
- * the report is submitted, which is 100.
+ * Progress through a case by stage (Document scene, Process evidence, Submit report), from its
+ * event log. It never depends on how many items there are or which were collected, so it gives
+ * no clue about which items matter. Capped at 99 until the report is submitted, which is 100.
  */
 object CaseProgress {
-    private val ITEM_STEPS = setOf("marker", "photograph", "photograph_scale", "collect", "package")
+    private val ITEM_WORK = setOf("marker", "photograph", "photograph_scale", "collect", "leave_in_place")
 
-    fun percent(events: List<SimEventDto>, itemIds: Collection<String>): Int {
-        if (events.any { it.action == "submit_report" }) return 100
-        if (itemIds.isEmpty()) return 0
-        val total = itemIds.size * ITEM_STEPS.size + 1
-        val steps = events.filter { it.action in ITEM_STEPS && it.evidenceId in itemIds }.map { it.action to it.evidenceId }.toSet().size
-        val done = steps + if (events.any { it.action == "sign_log" }) 1 else 0
-        return (done * 100 / total).coerceIn(0, 99)
+    fun percent(events: List<SimEventDto>): Int {
+        val done = events.mapTo(HashSet()) { it.action }
+        if ("submit_report" in done) return 100
+        // Stage 1, document the scene: sign in, then overall photos as found.
+        var p = (if ("sign_log" in done) 15 else 0) + (if ("photograph_scene" in done) 15 else 0)
+        // Stage 2, process evidence: any item work, then packaging, then handing over.
+        if (done.any { it in ITEM_WORK }) {
+            p = maxOf(p, 33) + (if ("package" in done) 15 else 0) + (if ("handoff" in done) 15 else 0)
+        }
+        // Stage 3, the report: a conclusion has been drafted.
+        if ("conclude" in done) p = maxOf(p, 85)
+        return p.coerceIn(0, 99)
     }
 }
 
@@ -880,16 +1213,29 @@ object LocalReview {
         val firstEvidence = log.firstOrNull { it.action in setOf("marker", "photograph", "photograph_scale", "collect") }?.seq
         if (firstLog == null) out += "The scene entry log was not signed."
         else if (firstEvidence != null && firstEvidence < firstLog) out += "Evidence was handled before signing the scene log."
+        // Overall photos of the scene as found, before any marker changes it.
+        val firstMarker = log.firstOrNull { it.action == "marker" }?.seq ?: Int.MAX_VALUE
+        val asFound = log.count { it.action == "photograph_scene" && it.seq < firstMarker }
+        if (asFound == 0) out += "The scene wasn't photographed as found before markers were placed."
+        else if (asFound < SCENE_SHOTS_WANTED) out += "Only one overall photo was taken before marking. Take at least two, from different sides."
         for (r in game.recordsSnapshot()) {
-            // Red herrings carry no procedure marks either way (the server ignores them too).
-            if (r.placed.type.redHerring) continue
             val name = r.markerNumber?.let { "Item $it (${r.placed.type.displayName})" } ?: r.placed.type.displayName
+            // Whatever was packaged is in the chain of custody and has to be handed over properly.
+            if (r.packageTool != null) {
+                val seal = game.sealCheck(r.placed.id)
+                if (!r.handedOver) out += "$name was packaged but never handed over."
+                else if (seal != null && r.sealRecorded != seal.condition) out += "The seal condition recorded for $name doesn't match the package (${seal.condition})."
+            }
+            // Distractors carry no procedure marks either way: leaving one in place is fine.
+            if (r.placed.type.redHerring) continue
             when {
                 r.state == EvidenceState.UNSEEN -> out += "$name was never found."
+                r.collectTool == null && r.leftInPlace -> out += "$name was left in place, but it is linked to the incident and should have been collected."
                 r.collectTool == null -> out += "$name was not collected."
                 else -> {
                     if (!r.documented) out += "$name was collected before it was fully documented."
-                    if (r.contaminated) out += "$name was collected without gloves."
+                    if (r.glovesReused) out += "$name was collected with gloves that had already handled another item."
+                    else if (r.contaminated) out += "$name was collected without gloves."
                     if (r.collectTool != r.placed.type.recommendedCollect) out += "$name was collected with an unsuitable technique."
                     if (r.packageTool == null) out += "$name was not packaged."
                     else if (r.packageTool !in r.placed.type.recommendedPackaging) out += "$name was packaged in an unsuitable container."

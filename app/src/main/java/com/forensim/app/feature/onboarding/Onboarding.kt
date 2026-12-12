@@ -612,14 +612,17 @@ private fun ClassCodeStep(onJoined: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var joined by rememberSaveable { mutableStateOf(false) }
+    /** "active" when the class let the student straight in, "pending" while it waits for approval. */
+    var joinedStatus by rememberSaveable { mutableStateOf("pending") }
     val joinFailed = stringResource(R.string.ob_join_failed)
     fun join() {
         if (code.isBlank() || busy) return
+        com.forensim.app.feature.classes.ClassCodes.problem(code)?.let { error = it; return }
         focus.clearFocus(); busy = true; error = null
         scope.launch {
-            try { c.learning.joinClass(code.trim()); joined = true }
-            catch (e: ApiException) { error = e.message }
-            catch (e: Exception) { error = joinFailed }
+            try { joinedStatus = c.learning.joinClass(code).status; joined = true }
+            catch (e: ApiException) { error = com.forensim.app.feature.classes.ClassCodes.joinError(e, code) }
+            catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; error = joinFailed }
             finally { busy = false }
         }
     }
@@ -632,9 +635,10 @@ private fun ClassCodeStep(onJoined: () -> Unit) {
                 color = ink.muted, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp))
             Spacer(Modifier.height(Spacing.lg))
             OutlinedTextField(
-                value = code, onValueChange = { code = it.uppercase().filter { ch -> ch.isLetterOrDigit() || ch == '-' }.take(16); error = null },
+                value = code, onValueChange = { code = com.forensim.app.feature.classes.ClassCodes.clean(it); error = null },
                 placeholder = { Text(stringResource(R.string.ob_class_code)) }, singleLine = true, isError = error != null,
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, imeAction = ImeAction.Done),
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, imeAction = ImeAction.Done,
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Ascii, autoCorrectEnabled = false),
                 keyboardActions = KeyboardActions(onDone = { join() }),
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -642,7 +646,7 @@ private fun ClassCodeStep(onJoined: () -> Unit) {
             Spacer(Modifier.height(Spacing.md))
             PillButton(if (busy) stringResource(R.string.ob_joining) else stringResource(R.string.ob_join_class), enabled = code.isNotBlank() && !busy) { join() }
         } else {
-            Text(bold(stringResource(R.string.ob_request_sent)), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Normal, color = ink.ink, textAlign = TextAlign.Center)
+            Text(bold(stringResource(if (joinedStatus == "active") R.string.ob_joined else R.string.ob_request_sent)), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Normal, color = ink.ink, textAlign = TextAlign.Center)
             Spacer(Modifier.height(Spacing.lg))
             PillButton(stringResource(R.string.ob_continue)) { onJoined() }
         }

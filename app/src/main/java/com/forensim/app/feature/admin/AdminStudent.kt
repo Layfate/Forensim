@@ -46,15 +46,16 @@ private class StudentDetail(val quizzes: List<StudentQuizRow>, val cases: List<S
 
 /**
  * Admin view of one student: who they are, the classes they joined (subject, course, professor),
- * their quiz results and crime scene cases, and archive / unarchive.
+ * their quiz results and crime scene cases, and activate / deactivate.
  */
 @Composable
 internal fun AdminStudentScreen(
     u: AdminUser,
     d: AdminData,
-    onArchive: () -> Unit,
-    onUnarchive: () -> Unit,
+    onDeactivate: () -> Unit,
+    onActivate: () -> Unit,
     onBack: () -> Unit,
+    busy: Boolean = false,
 ) {
     val c = com.forensim.app.ui.LocalAppContainer.current
     var detail by remember(u.userId) { mutableStateOf<StudentDetail?>(null) }
@@ -64,14 +65,14 @@ internal fun AdminStudentScreen(
             StudentDetail(c.staff.studentQuizResults(u.userId), c.staff.studentCaseResults(u.userId), c.staff.studentLessonCount(u.userId))
         }.onSuccess { detail = it }.onFailure { failed = true }
     }
-    val archived = u.status != "active"
+    val inactive = !AccountStatus.isActive(u)
     val enrollments = d.enrollments.filter { it.studentId == u.userId }
     val classes = enrollments.mapNotNull { e -> d.classes.firstOrNull { it.id == e.classId }?.let { it to e } }
         .sortedBy { it.first.name.lowercase() }
 
     ScreenScaffold(title = "Student", onBack = onBack) { inner ->
         WorkspaceList(Modifier.padding(inner)) {
-            item("profile") { ProfileHeaderCard(u, archived, classes.size, onArchive, onUnarchive) }
+            item("profile") { ProfileHeaderCard(u, inactive, classes.size, d.locks[u.userId], busy, onDeactivate, onActivate) }
             item("stats") {
                 Spacer(Modifier.height(Spacing.sm))
                 val q = detail?.quizzes
@@ -90,7 +91,7 @@ internal fun AdminStudentScreen(
 
             item("classes-header") { SectionHeader("Classes joined (${classes.size})") }
             if (classes.isEmpty()) item("no-classes") {
-                Banner(if (archived) "This account is archived, so it isn't in any class right now." else "This student hasn't joined a class yet.", Tone.NEUTRAL)
+                Banner(if (inactive) "This account is inactive, so it isn't in any class right now." else "This student hasn't joined a class yet.", Tone.NEUTRAL)
             }
             items(classes, key = { "class-" + it.first.id }) { (k, e) ->
                 val subject = d.modules.firstOrNull { it.id == k.moduleId }?.title
@@ -157,7 +158,10 @@ private fun StudentQuizRow.passed(): Boolean {
 }
 
 @Composable
-private fun ProfileHeaderCard(u: AdminUser, archived: Boolean, classCount: Int, onArchive: () -> Unit, onUnarchive: () -> Unit) {
+private fun ProfileHeaderCard(
+    u: AdminUser, inactive: Boolean, classCount: Int, lock: com.forensim.app.core.model.StatusLock?, busy: Boolean,
+    onDeactivate: () -> Unit, onActivate: () -> Unit,
+) {
     val cs = MaterialTheme.colorScheme
     ForensimCard {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.md)) {
@@ -169,20 +173,20 @@ private fun ProfileHeaderCard(u: AdminUser, archived: Boolean, classCount: Int, 
                 Text(u.email.orEmpty(), style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(6.dp))
-                RoleLabel(if (archived) UserCategory.ARCHIVED else UserCategory.STUDENTS, if (archived) "Archived" else "Student")
+                RoleLabel(if (inactive) UserCategory.INACTIVE else UserCategory.STUDENTS, if (inactive) "Inactive" else "Student")
             }
         }
         Spacer(Modifier.height(Spacing.md))
         HorizontalDivider(color = cs.outlineVariant)
         Spacer(Modifier.height(Spacing.sm))
-        InfoRow("Status", if (archived) "Archived: can't sign in" else "Active")
+        InfoRow("Status", if (inactive) "Inactive: can't sign in" else "Active")
+        val left = AccountStatus.remaining(lock)
+        InfoRow("Status changes", AccountStatus.lockedUntil(lock)?.let { "Locked until ${AccountStatus.whenText(it)}" }
+            ?: "$left of ${AccountStatus.MAX_CHANGES} left in 24 hours")
         InfoRow("Account created", fmtDay(u.createdAt))
         InfoRow("Classes", if (classCount == 0) "None" else classCount.toString())
         Spacer(Modifier.height(Spacing.sm))
-        if (archived) AccentActionButton("Unarchive account", com.forensim.app.core.designsystem.PhIcons.ArrowCounterClockwise,
-            com.forensim.app.core.designsystem.Accent.EMERALD, onUnarchive)
-        else AccentActionButton("Archive account", com.forensim.app.core.designsystem.PhIcons.Archive,
-            com.forensim.app.core.designsystem.Accent.ROSE, onArchive)
+        StatusActionButton(u, lock, busy, long = true, onDeactivate = onDeactivate, onActivate = onActivate)
     }
 }
 

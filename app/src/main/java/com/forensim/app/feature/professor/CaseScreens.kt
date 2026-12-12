@@ -469,6 +469,7 @@ fun CaseDetailScreen(vm: ProfessorViewModel, caseId: String, onBack: () -> Unit)
                     Text("No student has opened this case yet.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 attempts.forEach { a ->
+                    var expanded by androidx.compose.runtime.saveable.rememberSaveable(a.id) { androidx.compose.runtime.mutableStateOf(false) }
                     ForensimCard(Modifier.padding(bottom = Spacing.sm)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
@@ -478,6 +479,7 @@ fun CaseDetailScreen(vm: ProfessorViewModel, caseId: String, onBack: () -> Unit)
                                     when {
                                         a.status != "scored" -> "In progress"
                                         conclusion == null -> "Submitted"
+                                        conclusion.insufficient -> "Said the evidence was insufficient"
                                         else -> "Said ${CaseType.from(conclusion.chosenType)?.label?.lowercase() ?: "nothing"} · " +
                                             if (conclusion.typeCorrect) "correct" else "incorrect"
                                     },
@@ -485,6 +487,13 @@ fun CaseDetailScreen(vm: ProfessorViewModel, caseId: String, onBack: () -> Unit)
                                 )
                             }
                             if (a.status == "scored") StatusChip(a.score?.pct(a.maxScore) ?: "-", if (a.feedback?.passed == true) Tone.SUCCESS else Tone.ATTENTION)
+                        }
+                        a.feedback?.let { fb ->
+                            com.forensim.app.core.designsystem.TextButton(onClick = { expanded = !expanded },
+                                modifier = Modifier.heightIn(min = Spacing.touchTarget)) {
+                                Text(if (expanded) "Hide feedback" else "Show feedback")
+                            }
+                            if (expanded) com.forensim.app.feature.simulation.SimFeedbackDetails(fb)
                         }
                     }
                 }

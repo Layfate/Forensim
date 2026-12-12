@@ -31,13 +31,21 @@ Deno.serve(async (req) => {
   if (userErr || !userData.user) return json({ error: "Not signed in" }, 401);
   const userId = userData.user.id;
 
-  let body: { attempt_id?: string; events?: unknown };
+  // This function uses the service role, so row-level security doesn't apply: an inactive
+  // account (whose sign-in token is still valid) is refused here.
+  const { data: roleRow, error: roleErr } = await admin.from("user_roles").select("status").eq("user_id", userId).maybeSingle();
+  if (roleErr) return json({ error: "Lookup failed" }, 500);
+  if (roleRow?.status !== "active") return json({ error: "Account inactive" }, 403);
+
+  let body: { attempt_id?: string; events?: unknown } | null;
   try {
     body = await req.json();
   } catch {
     return json({ error: "Invalid JSON" }, 400);
   }
-  if (typeof body.attempt_id !== "string") return json({ error: "attempt_id required" }, 400);
+  if (typeof body?.attempt_id !== "string" || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(body.attempt_id)) {
+    return json({ error: "A valid attempt ID is required" }, 400);
+  }
 
   const { data: attempt, error: attemptErr } = await admin
     .from("simulation_attempts")
@@ -75,10 +83,6 @@ Deno.serve(async (req) => {
     rubric = data as Rubric;
   }
 
-  const rows = events.map((e) => ({ attempt_id: attempt.id, ...e }));
-  const { error: insertErr } = await admin.from("simulation_events").upsert(rows, { onConflict: "attempt_id,seq", ignoreDuplicates: true });
-  if (insertErr) return json({ error: "Could not store events" }, 500);
-
   const result: ReturnType<typeof scoreAttempt> & { conclusion?: ReturnType<typeof scoreConclusion> } = scoreAttempt(events, manifest, rubric);
   if (caseType) {
     const conclusion = scoreConclusion(events, manifest, caseType);
@@ -87,30 +91,17 @@ Deno.serve(async (req) => {
     result.passed = result.max_score > 0 && result.score / result.max_score >= rubric.pass_ratio;
     result.conclusion = conclusion;
   }
-  const released = attempt.mode !== "assessment";
-
-  // Conditional update guards against a concurrent double submit.
-  const { data: updated, error: updErr } = await admin
-    .from("simulation_attempts")
-    .update({
-      status: "scored",
-      submitted_at: new Date().toISOString(),
-      score: result.score,
-      max_score: result.max_score,
-      feedback: result,
-      feedback_released: released,
-    })
-    .eq("id", attempt.id)
-    .eq("status", "in_progress")
-    .select("id, mode, status, score, max_score, feedback, feedback_released")
-    .maybeSingle();
-  if (updErr) return json({ error: "Could not save score" }, 500);
-  if (!updated) {
-    const { data: current } = await admin.from("simulation_attempts")
-      .select("id, mode, status, score, max_score, feedback, feedback_released").eq("id", attempt.id).single();
-    return json(present(current));
-  }
-  return json(present(updated));
+  const { data: saved, error: saveErr } = await admin.rpc("service_finish_simulation", {
+    p_attempt_id: attempt.id,
+    p_student_id: userId,
+    p_events: events,
+    p_feedback: result,
+  });
+  if (saveErr?.code === "42501") return json({ error: "Account inactive" }, 403);
+  if (saveErr?.code === "P0002") return json({ error: "Attempt not found" }, 404);
+  if (saveErr?.code === "23505") return json({ error: "You have already submitted this graded case." }, 409);
+  if (saveErr || !saved) return json({ error: "Could not save score" }, 500);
+  return json(present(saved));
 });
 
 // deno-lint-ignore no-explicit-any

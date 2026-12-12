@@ -171,12 +171,29 @@ object SceneGenerator {
             return placed
         }
 
+        /**
+         * Where a clue makes sense, for layouts with [ScenarioTemplate.contextPlacement]: traces of a
+         * forced entry by the way in, drugs and their paraphernalia laid out on a surface.
+         */
+        private fun contextOf(type: EvidenceType): PlacementContext? = if (!t.contextPlacement) null else when (type) {
+            EvidenceType.TOOL_MARK, EvidenceType.BROKEN_GLASS, EvidenceType.SHOE_PRINT, EvidenceType.CROWBAR,
+            EvidenceType.SCREWDRIVER, EvidenceType.BOLT_CUTTERS, EvidenceType.BRICK -> PlacementContext.ENTRY
+            EvidenceType.DRUG_PACKET, EvidenceType.DIGITAL_SCALE, EvidenceType.SYRINGE, EvidenceType.BURNT_SPOON,
+            EvidenceType.GLASS_PIPE, EvidenceType.CASH_BUNDLE -> PlacementContext.ON_SURFACE
+            else -> null
+        }
+
         /** Floor weight vs. furniture tops; tops are weighted by size, and used tops count less. */
         private fun pickArea(type: EvidenceType): String? {
             val options = mutableListOf<Pair<String, Float>>()
             val onFloor = "floor" in type.surfaces
             val onTops = "furniture" in type.surfaces && t.surfaces.isNotEmpty()
-            if (onFloor) options += FLOOR_ID to (if (onTops) 1f else 2f) / (1f + 0.25f * (usage[FLOOR_ID] ?: 0))
+            val floorBias = when (contextOf(type)) {
+                PlacementContext.ENTRY -> 3f
+                PlacementContext.ON_SURFACE -> 0.2f
+                null -> 1f
+            }
+            if (onFloor) options += FLOOR_ID to floorBias * (if (onTops) 1f else 2f) / (1f + 0.25f * (usage[FLOOR_ID] ?: 0))
             if (onTops) {
                 val total = t.surfaces.sumOf { sqrt(area(it)).toDouble() }.toFloat().coerceAtLeast(1e-3f)
                 for (s in t.surfaces) {
@@ -201,7 +218,9 @@ object SceneGenerator {
                 val yaw = rng.nextFloat() * 360f
                 // Spread items out at first; accept closer neighbours only when the room is crowded.
                 val spacing = if (attempt < ATTEMPTS * 2 / 3) 0.4f else 0.15f
-                candidate(id, type, areaId, yaw, rng.nextFloat(), rng.nextFloat(), spacing)?.let { return it }
+                // Entry traces by the door; once that has failed for a while, anywhere will do.
+                val nearDoor = if (contextOf(type) == PlacementContext.ENTRY && attempt < ATTEMPTS * 2 / 3) ENTRY_RADIUS else null
+                candidate(id, type, areaId, yaw, rng.nextFloat(), rng.nextFloat(), spacing, nearDoor)?.let { return it }
             }
             return null
         }
@@ -219,7 +238,9 @@ object SceneGenerator {
             return null
         }
 
-        private fun candidate(id: String, type: EvidenceType, areaId: String, yawDeg: Float, u: Float, v: Float, spacing: Float): PlacedEvidence? {
+        private fun candidate(
+            id: String, type: EvidenceType, areaId: String, yawDeg: Float, u: Float, v: Float, spacing: Float, nearDoor: Float? = null,
+        ): PlacedEvidence? {
             val (w, h, d) = type.size
             val r = Math.toRadians(yawDeg.toDouble())
             val c = abs(cos(r)).toFloat()
@@ -234,6 +255,10 @@ object SceneGenerator {
             val z = z0 + (z1 - z0) * v
             val y = surface?.y ?: 0f
             val box = Aabb(Vec3(x - ex, y, z - ez), Vec3(x + ex, y + h, z + ez))
+            if (nearDoor != null) {
+                val door = doorPoint(t, t.door.offset, 0f, 0f)
+                if (kotlin.math.hypot(x - door.x, z - door.z) > nearDoor) return null
+            }
             if (placed.any { it.bounds.overlapsXZ(box, spacing) }) return null
             if (surface == null) {
                 if (blockers.any { it.bounds.overlapsXZ(box, 0.06f) }) return null
@@ -272,6 +297,8 @@ object SceneGenerator {
         companion object {
             const val FLOOR_ID = "floor"
             const val ATTEMPTS = 90
+            /** How far from the door forced-entry traces land (metres). */
+            const val ENTRY_RADIUS = 3.2f
             fun topId(s: TopSurface) = "top:${s.id}"
         }
     }
@@ -434,3 +461,6 @@ object SceneGenerator {
         private val reachedCells: IntArray by lazy { reached.indices.filter { reached[it] }.toIntArray() }
     }
 }
+
+/** Where a clue makes sense in the room (see SceneGenerator contextual placement). */
+internal enum class PlacementContext { ENTRY, ON_SURFACE }

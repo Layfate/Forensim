@@ -414,11 +414,33 @@ data class ConclusionFeedback(
     @SerialName("supporting_correct") val supportingCorrect: Int = 0,
     @SerialName("supporting_wrong") val supportingWrong: Int = 0,
     @SerialName("supporting_possible") val supportingPossible: Int = 0,
-    /** Red herrings the student cited as proof (each costs a point). */
+    /** Distractors the student cited as proof (each costs a point). */
     @SerialName("red_herrings_cited") val redHerringsCited: Int = 0,
+    /** The student said the evidence was insufficient to conclude. */
+    val insufficient: Boolean = false,
+    /** Weighed evidence that doesn't fit the conclusion (0-1). */
+    @SerialName("alternatives_point") val alternativesPoint: Double = 0.0,
+    /** Said what still needs confirmation (0-1). */
+    @SerialName("confirmation_point") val confirmationPoint: Double = 0.0,
     val earned: Double = 0.0,
     val possible: Double = 0.0,
     val notes: List<String> = emptyList(),
+    /** What each item really was, revealed after grading. */
+    @SerialName("item_roles") val itemRoles: List<ItemRoleFeedback> = emptyList(),
+)
+
+/** After grading: an item's real role in the case, what the student did with it and said about it. */
+@Serializable
+data class ItemRoleFeedback(
+    @SerialName("evidence_id") val evidenceId: String,
+    val type: String,
+    /** key, relevant or distractor. */
+    val role: String,
+    /** collected, left, documented or untouched. */
+    val handled: String,
+    /** supports, contradicts, uncertain or null. */
+    val relation: String? = null,
+    val explanation: String = "",
 )
 
 /** A professor-generated case (professors only; students never receive case_type). */
@@ -509,6 +531,9 @@ data class EvidenceFeedback(
     val contaminated: Boolean = false,
     /** Not part of the case: processing it earns and costs nothing. */
     @SerialName("red_herring") val redHerring: Boolean = false,
+    /** Documented and left where it was found, with the student's note. */
+    @SerialName("left_in_place") val leftInPlace: Boolean = false,
+    val note: String? = null,
 )
 
 @Serializable
@@ -519,6 +544,19 @@ data class SimFeedback(
     @SerialName("global_issues") val globalIssues: List<String> = emptyList(),
     val evidence: List<EvidenceFeedback> = emptyList(),
     val conclusion: ConclusionFeedback? = null,
+)
+
+/** get_simulation_feedback: a run's summary; [feedback] only once the server allows it. */
+@Serializable
+data class SimFeedbackSummary(
+    @SerialName("attempt_id") val attemptId: String,
+    val status: String,
+    val mode: String,
+    val score: Double? = null,
+    @SerialName("max_score") val maxScore: Double? = null,
+    val passed: Boolean? = null,
+    @SerialName("feedback_released") val feedbackReleased: Boolean = false,
+    val feedback: SimFeedback? = null,
 )
 
 @Serializable
@@ -570,6 +608,17 @@ data class AdminUser(
     val role: String,
     val status: String,
     @SerialName("created_at") val createdAt: String,
+)
+
+/**
+ * How often an account's status (active / inactive) changed in the last 24 hours
+ * (public.admin_status_locks). [lockedUntil] is set once the limit of 5 is reached.
+ */
+@Serializable
+data class StatusLock(
+    @SerialName("user_id") val userId: String,
+    val changes: Int = 0,
+    @SerialName("locked_until") val lockedUntil: String? = null,
 )
 
 /** Admin student page: a submitted quiz with its title, and a case run with its scenario title. */

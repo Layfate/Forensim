@@ -8,11 +8,11 @@ plugins {
 
 // Release signing. The upload keystore and its passwords never live in this repository: they're
 // read from keystore.properties (storeFile, storePassword, keyAlias, keyPassword), by default in
-// ~/Documents/Forensimkeys, or wherever FORENSIM_KEYSTORE_PROPERTIES points. Without that file,
+// ~/Documents/Keys/Forensimkeys, or wherever FORENSIM_KEYSTORE_PROPERTIES points. Without that file,
 // release builds fall back to the debug key (fine for local testing, not for publishing).
 val releaseKeys = Properties().apply {
     val path = System.getenv("FORENSIM_KEYSTORE_PROPERTIES")
-        ?: "${System.getProperty("user.home")}/Documents/Forensimkeys/keystore.properties"
+        ?: "${System.getProperty("user.home")}/Documents/Keys/Forensimkeys/keystore.properties"
     val f = file(path)
     if (f.exists()) f.inputStream().use { load(it) }
 }
@@ -27,8 +27,8 @@ android {
         applicationId = "com.forensim.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 10
-        versionName = "0.4.5"
+        versionCode = 11
+        versionName = "0.4.7"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -113,8 +113,7 @@ dependencies {
     implementation(libs.lottie.compose)
     // On-device PDF text extraction for "Generate quiz from PDF" (Apache-2.0). Only the text is sent to the AI.
     implementation(libs.pdfbox.android)
-    // Case codes: scan a professor's QR (Play services scanner, no camera permission) and draw QR codes (ZXing core).
-    implementation(libs.play.services.code.scanner)
+    // Case codes: draw the professor's QR and read it in the in-app scanner (CameraX frames, ZXing core).
     implementation(libs.zxing.core)
     // Real AR (camera + surface tracking) in the Evidence lab. "AR Optional": phones without it still work.
     implementation(libs.arcore)

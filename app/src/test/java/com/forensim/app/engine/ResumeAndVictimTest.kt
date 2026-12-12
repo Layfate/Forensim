@@ -97,20 +97,25 @@ class ResumeAndVictimTest {
         }
     }
 
-    /** Signs the log, gloves up, then fully processes the first [items] items. */
+    /** Signs the log, gloves up, photographs the scene, then fully processes and hands over the first [items] items. */
     private fun work(game: SimulationGame, items: Int) {
         walkNear(game, game.layout.sceneLog.center)
         aimAt(game, game.layout.sceneLog.center)
         game.post(GameAction.Interact); game.step(0.016f)
         game.post(GameAction.ToggleGloves); game.step(0.016f)
-        for (ev in game.layout.evidence.take(items)) {
-            walkNear(game, ev.bounds.center)
-            aimAt(game, ev.bounds.center)
-            for (tool in listOf(Tool.MARKER, Tool.CAMERA, Tool.SCALE, ev.type.recommendedCollect)) {
-                game.post(GameAction.SelectTool(tool)); game.post(GameAction.Interact); game.step(0.016f); game.snapIfViewfinder()
-            }
-            game.post(GameAction.Package(ev.id, ev.type.recommendedPackaging.first())); game.step(0.016f)
+        game.photographScene()
+        for (ev in game.layout.evidence.take(items)) processAndHandOver(game, ev)
+    }
+
+    private fun processAndHandOver(game: SimulationGame, ev: com.forensim.app.engine.scene.PlacedEvidence) {
+        walkNear(game, ev.bounds.center)
+        aimAt(game, ev.bounds.center)
+        game.post(GameAction.ChangeGloves); game.step(0.016f)
+        for (tool in listOf(Tool.MARKER, Tool.CAMERA, Tool.SCALE, ev.type.recommendedCollect)) {
+            game.post(GameAction.SelectTool(tool)); game.post(GameAction.Interact); game.step(0.016f); game.snapIfViewfinder()
         }
+        game.post(GameAction.Package(ev.id, ev.type.recommendedPackaging.first())); game.step(0.016f)
+        game.handOverAll()
     }
 
     @Test
@@ -119,7 +124,7 @@ class ResumeAndVictimTest {
         work(first, 1)
         val saved = first.eventLog()
         val progress = first.progressPercent()
-        assertEquals(6 * 100 / 11, progress) // log + 5 steps of 2 x 5 + 1
+        assertEquals(63, progress) // stage 2: items worked on, packaged and handed over
 
         val resumed = newGame()
         resumed.restore(saved)
@@ -133,16 +138,15 @@ class ResumeAndVictimTest {
         assertEquals(first.custody().map { it.evidenceId to it.itemNumber }, resumed.custody().map { it.evidenceId to it.itemNumber })
 
         // Finish the last item after resuming: markers carry on from 3, and the log stays 1..n.
+        assertEquals(SCENE_SHOTS_WANTED, resumed.hud.value.sceneShots)
+        assertTrue(resumed.custody().first().handedTo != null)
         val last = resumed.layout.evidence.last()
-        walkNear(resumed, last.bounds.center)
-        aimAt(resumed, last.bounds.center)
-        for (tool in listOf(Tool.MARKER, Tool.CAMERA, Tool.SCALE, last.type.recommendedCollect)) {
-            resumed.post(GameAction.SelectTool(tool)); resumed.post(GameAction.Interact); resumed.step(0.016f); resumed.snapIfViewfinder()
-        }
-        resumed.post(GameAction.Package(last.id, last.type.recommendedPackaging.first())); resumed.step(0.016f)
-        assertTrue(resumed.hud.value.allPackaged) // every item packaged: "Submit report" appears beside the bag
+        processAndHandOver(resumed, last)
+        assertTrue(resumed.hud.value.allPackaged)
+        assertTrue(resumed.hud.value.readyToReport) // everything handed over: "Submit report" appears beside the bag
+        assertEquals(CaseStage.SUBMIT_REPORT, resumed.hud.value.stage)
         assertEquals(2, resumed.custody().first { it.evidenceId == last.id }.itemNumber)
-        assertEquals(99, resumed.progressPercent())
+        assertEquals(63, resumed.progressPercent())
         resumed.post(GameAction.SubmitReport); resumed.step(0.016f)
         assertEquals(100, resumed.progressPercent())
         assertEquals((1..resumed.eventLog().size).toList(), resumed.eventLog().map { it.seq })
@@ -153,7 +157,7 @@ class ResumeAndVictimTest {
     fun theReportIsNotRestoredSoItIsWrittenAgain() {
         val first = newGame()
         work(first, 1)
-        first.post(GameAction.Conclude("homicide", listOf("ev_1")))
+        first.post(GameAction.Conclude("homicide", mapOf("ev_1" to Relation.SUPPORTS)))
         first.post(GameAction.SubmitReport); first.step(0.016f)
         val resumed = newGame()
         resumed.restore(first.eventLog())
@@ -164,12 +168,34 @@ class ResumeAndVictimTest {
     }
 
     @Test
-    fun progressCountsHandlingStepsAndTheSceneLog() {
+    fun progressCountsStagesNotItems() {
         val game = newGame()
         assertEquals(0, game.progressPercent())
         work(game, 0)
-        // 2 items x 5 steps + the scene log = 11 steps; the log alone is 1 of them.
-        assertEquals(100 / 11, game.progressPercent())
+        // Stage 1 done (log signed, scene photographed); nothing about the items.
+        assertEquals(30, game.progressPercent())
+    }
+
+    @Test
+    fun leftItemsGloveChangesAndHandoffsAreRestored() {
+        val first = newGame()
+        work(first, 1)
+        val other = first.layout.evidence.last()
+        walkNear(first, other.bounds.center)
+        aimAt(first, other.bounds.center)
+        first.post(GameAction.LeaveInPlace(other.id, "Relevance uncertain")); first.step(0.016f)
+        val resumed = newGame()
+        resumed.restore(first.eventLog())
+        resumed.step(0.016f)
+        assertEquals(first.eventLog().map { it.action }, resumed.eventLog().map { it.action })
+        val left = resumed.recordsSnapshot().first { it.placed.id == other.id }
+        assertTrue(left.leftInPlace && left.inScene)
+        assertEquals("Relevance uncertain", left.leftNote)
+        val done = resumed.custody().single()
+        assertEquals("Lab intake officer", done.handedTo)
+        assertEquals(SealCheck.SEAL_INTACT, done.sealRecorded)
+        assertFalse(done.contaminated)
+        assertTrue(resumed.hud.value.readyToReport)
     }
 
     @Test

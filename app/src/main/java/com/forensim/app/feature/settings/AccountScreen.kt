@@ -118,7 +118,17 @@ class AccountViewModel(private val c: AppContainer) : ViewModel() {
     fun removePhoto() = run({ photoBusy = it }, R.string.msg_photo_removed to null) { c.profile.removeAvatar() }
 
     fun changeEmail(newEmail: String, onSent: () -> Unit) {
-        if (!EMAIL.matches(newEmail.trim())) { message = null; error = INVALID_EMAIL; return }
+        if (!com.forensim.app.core.auth.EmailPolicy.isWellFormed(newEmail)) { message = null; error = INVALID_EMAIL; return }
+        // Students sign themselves up, so they must keep using a real address (Gmail, a major
+        // provider or a school e-mail), exactly as on Sign up. Staff accounts may use the school's domain.
+        val signedIn = c.auth.state.value as? com.forensim.app.core.data.AuthState.SignedIn
+        if (signedIn?.user?.role == com.forensim.app.core.model.Role.STUDENT) {
+            (com.forensim.app.core.auth.EmailPolicy.checkNewAccount(newEmail) as? com.forensim.app.core.auth.EmailPolicy.Result.Invalid)
+                ?.let { message = null; error = it.message; return }
+        }
+        if (signedIn != null && newEmail.trim().equals(signedIn.user.email, ignoreCase = true)) {
+            message = null; error = "That is already your e-mail address."; return
+        }
         run({ busy = it }, R.string.msg_email_link_sent to newEmail.trim()) {
             c.auth.requestEmailChange(newEmail)
             onSent()
@@ -130,7 +140,6 @@ class AccountViewModel(private val c: AppContainer) : ViewModel() {
     }
 
     companion object {
-        private val EMAIL = Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")
         /** Marker replaced by the localised "invalid e-mail" text in the UI. */
         const val INVALID_EMAIL = "\u0000invalid_email"
     }

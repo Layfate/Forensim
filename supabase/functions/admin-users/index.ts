@@ -1,6 +1,6 @@
 // admin-users: administrators create staff accounts (professors and administrators).
-// Students sign up themselves in the app. Accounts are never deleted here: administrators archive
-// them instead (admin_set_role, status "archived"), which keeps their history. Creating auth users
+// Students sign up themselves in the app. Accounts are never deleted here: administrators make
+// them inactive instead (admin_set_role, status "inactive"), which keeps their history. Creating auth users
 // needs the service role, so this runs server-side only. The caller must be an active admin; every
 // action is written to the audit log.
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";

@@ -49,6 +49,8 @@ data class Session(
 /** A failed request with a user-presentable message. */
 class ApiException(val status: Int, override val message: String, val code: String? = null) : Exception(message) {
     val isNetwork: Boolean get() = status == 0
+    /** The server has no such function yet (an older backend): PostgREST PGRST202 or Postgres 42883. */
+    val isMissingFunction: Boolean get() = code == "PGRST202" || code == "42883"
 }
 
 /**
@@ -249,7 +251,7 @@ class SupabaseClient(
 
     /** Ends the session on the server (revokes its refresh token). Failures are ignored. */
     suspend fun revokeSession(accessToken: String) {
-        val req = authRequest("/auth/v1/logout", buildJsonObject { }).newBuilder()
+        val req = authRequest("/auth/v1/logout?scope=local", buildJsonObject { }).newBuilder()
             .header("apikey", publishableKey)
             .header("Authorization", "Bearer $accessToken")
             .build()
@@ -488,9 +490,11 @@ class SupabaseClient(
         val friendly = when {
             code == 400 && message.contains("Invalid login credentials", true) -> "Incorrect e-mail or password."
             code == 401 -> "Your session has expired. Please sign in again."
+            code == 429 && (message.contains("seconds", true) || message.contains("rate", true)) ->
+                "For your security, wait a minute before asking for another e-mail."
             code == 429 -> "Too many requests. Please wait a moment and try again."
             code >= 500 -> "The server had a problem. Please try again shortly."
-            else -> message
+            else -> ServerMessages.polish(code, message, field("code") ?: field("error_code"))
         }
         return ApiException(code, friendly, field("code"))
     }

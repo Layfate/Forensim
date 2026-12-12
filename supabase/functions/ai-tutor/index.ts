@@ -114,11 +114,14 @@ function retrieve(question: string, lessons: LessonRow[], moduleHint: string | n
 
 const PERFORMANCE_HINT = /\b(score|scores|grade|grades|result|results|progress|weak|weakest|review|next|perform|performance|mistake|mistakes|improve|struggl)/i;
 
-async function performanceSummary(db: SupabaseClient, userId: string): Promise<string | null> {
+// Quiz results and progress are read as the student (row-level security). Simulation feedback is
+// not readable through the API, so it comes from the service-role client, and only released
+// feedback is quoted.
+async function performanceSummary(db: SupabaseClient, admin: SupabaseClient, userId: string): Promise<string | null> {
   const [quiz, sims, done] = await Promise.all([
     db.from("quiz_attempts").select("score, max_score, submitted_at, quizzes(title, modules(title))")
       .eq("student_id", userId).eq("status", "submitted").order("submitted_at", { ascending: false }).limit(20),
-    db.from("simulation_attempts").select("score, max_score, mode, feedback, feedback_released, simulation_scenarios(title)")
+    admin.from("simulation_attempts").select("score, max_score, mode, feedback, feedback_released, simulation_scenarios(title)")
       .eq("student_id", userId).eq("status", "scored").order("submitted_at", { ascending: false }).limit(10),
     db.from("lesson_progress").select("lesson_id", { count: "exact", head: true }).eq("student_id", userId),
   ]);
@@ -131,7 +134,7 @@ async function performanceSummary(db: SupabaseClient, userId: string): Promise<s
   // deno-lint-ignore no-explicit-any
   for (const s of (sims.data ?? []) as any[]) {
     let line = `Simulation "${s.simulation_scenarios?.title}" (${s.mode}): ${s.score}/${s.max_score}`;
-    if (s.feedback_released && s.feedback) {
+    if ((s.feedback_released || s.mode !== "assessment") && s.feedback) {
       const issues = [
         ...(s.feedback.global_issues ?? []),
         // deno-lint-ignore no-explicit-any
@@ -215,7 +218,7 @@ Deno.serve(async (req) => {
   const openChunks = chunks.filter((c) => !c.locked);
   const references = [...new Map(openChunks.map((c) => [c.lessonId, { lesson_id: c.lessonId, title: c.lessonTitle, module_title: c.moduleTitle }])).values()];
 
-  const perf = role === "student" && PERFORMANCE_HINT.test(question) ? await performanceSummary(userClient, userId) : null;
+  const perf = role === "student" && PERFORMANCE_HINT.test(question) ? await performanceSummary(userClient, admin, userId) : null;
 
   // Lesson excerpts alone: used with no key, and when every free model fails.
   const excerptsOnly = (why: string) =>

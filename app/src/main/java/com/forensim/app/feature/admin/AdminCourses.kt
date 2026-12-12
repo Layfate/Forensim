@@ -172,7 +172,7 @@ private fun ClassRow(k: CourseClass, d: AdminData, students: Int, quizzes: Int) 
                 Text(section, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
                     (prof?.fullName?.ifBlank { prof.email } ?: "No professor assigned") +
-                        (if (prof != null && prof.status != "active") " (archived)" else "") +
+                        (if (prof != null && prof.status != "active") " (inactive)" else "") +
                         (k.term?.let { " · $it" } ?: ""),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,

@@ -156,20 +156,29 @@ class CatalogViewModel(private val c: AppContainer) : ViewModel() {
     var joinBusy by mutableStateOf(false); private set
     var joinError by mutableStateOf<String?>(null); private set
 
+    fun clearJoinError() { joinError = null }
+
+    /** A neutral heads-up (e.g. a class still waiting for approval), shown as a warning banner. */
+    fun showNotice(text: String) { message = text; messageIsError = true }
+
     fun join(code: String, onJoined: () -> Unit = {}) {
         if (joinBusy) return
         joinError = null
-        if (code.isBlank()) { joinError = "Enter the code from your professor."; return }
+        val clean = com.forensim.app.feature.classes.ClassCodes.clean(code)
+        com.forensim.app.feature.classes.ClassCodes.problem(clean)?.let { joinError = it; return }
+        val subjects = (state as? Load.Ready)?.data?.subjects
+        com.forensim.app.feature.classes.ClassCodes.alreadyJoined(clean, subjects)?.let { joinError = it; return }
         joinBusy = true
         viewModelScope.launch {
             try {
-                val status = c.learning.joinClass(code.trim())
+                val enrollment = c.learning.joinClass(clean)
+                val joined = runCatching { c.learning.mySubjectClasses().value }.getOrNull()?.firstOrNull { it.classId == enrollment.classId }
                 messageIsError = false
-                message = if (status == "pending") "Request sent. You can open the subject once your professor approves you."
-                          else "You joined the class."
+                message = com.forensim.app.feature.classes.ClassCodes.joinedMessage(enrollment.status, joined)
                 load(); onJoined()
-            } catch (e: ApiException) {
-                joinError = e.message
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                joinError = com.forensim.app.feature.classes.ClassCodes.joinError(e, clean)
             } finally {
                 joinBusy = false
             }
@@ -220,7 +229,7 @@ fun ModulesScreen(openModule: (String) -> Unit) {
             WorkspaceList(Modifier.padding(padding)) {
                 item("offline") { OfflineBanner(fromCache, vm::load) }
                 if (!fromCache) item("join") { JoinSubjectClassCard(vm, compact = cat.subjects.isNotEmpty()) }
-                vm.message?.let { m -> item("message") { Spacer(Modifier.height(Spacing.sm)); Banner(m, Tone.SUCCESS) } }
+                vm.message?.let { m -> item("message") { Spacer(Modifier.height(Spacing.sm)); Banner(m, if (vm.messageIsError) Tone.ATTENTION else Tone.SUCCESS) } }
                 if (cat.subjects.isEmpty()) {
                     if (!fromCache) item("empty") {
                         Spacer(Modifier.height(Spacing.sm))
@@ -238,9 +247,9 @@ fun ModulesScreen(openModule: (String) -> Unit) {
                             subtitle = listOfNotNull(s.professorName, s.name.substringAfter(" · ", "").ifBlank { null }, s.term).joinToString(" · "),
                             stats = if (s.pending) emptyList()
                                     else listOf("${s.unlockedLessons}/${s.totalLessons} lessons unlocked", "${s.quizCount} quiz${if (s.quizCount == 1) "" else "zes"}"),
-                            status = if (s.pending) "Waiting for approval" to Tone.ATTENTION else null,
+                            status = if (s.pending) stringResource(R.string.pending_approval) to Tone.ATTENTION else null,
                             progress = if (s.pending) null else (if (visible.isEmpty()) 0f else done / visible.size.toFloat()) to "$done/${visible.size} done",
-                            onClick = { if (s.pending) vm.message = "Your professor has not approved your request yet." else openModule(s.moduleId) },
+                            onClick = { if (s.pending) vm.showNotice("Your professor hasn't approved your request to join ${s.title.ifBlank { s.name }} yet. You'll get a notification when they do.") else openModule(s.moduleId) },
                             // The professor's class color and cover photo.
                             color = com.forensim.app.feature.classes.ClassColor.from(s.color),
                             coverPath = s.coverPath,
@@ -280,15 +289,22 @@ private fun JoinSubjectClassCard(vm: CatalogViewModel, compact: Boolean) {
         }
         if (expanded) Column(Modifier.padding(start = Spacing.md, end = Spacing.md, bottom = Spacing.md)) {
             com.forensim.app.core.designsystem.OutlinedTextField(
-                value = code, onValueChange = { code = it.uppercase().filter { ch -> ch.isLetterOrDigit() || ch == '-' }.take(16) },
-                label = { Text("Class code") }, singleLine = true,
+                value = code, onValueChange = { code = com.forensim.app.feature.classes.ClassCodes.clean(it); vm.clearJoinError() },
+                label = { Text(stringResource(R.string.class_code_label)) }, singleLine = true,
+                placeholder = { Text("e.g. K7QM2X") },
                 isError = vm.joinError != null,
                 supportingText = vm.joinError?.let { { Text(it) } },
-                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Characters),
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Characters,
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Ascii,
+                    autoCorrectEnabled = false,
+                    imeAction = androidx.compose.ui.text.input.ImeAction.Go,
+                ),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onGo = { vm.join(code) { code = "" } }),
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(Spacing.sm))
-            PrimaryButton("Join class", onClick = { vm.join(code) { code = "" } }, enabled = code.isNotBlank(), loading = vm.joinBusy,
+            PrimaryButton("Join class", onClick = { vm.join(code) { code = "" } }, enabled = code.isNotBlank() && !vm.joinBusy, loading = vm.joinBusy,
                 modifier = Modifier.fillMaxWidth())
         }
     }

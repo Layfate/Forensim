@@ -29,6 +29,11 @@ data class ScenarioTemplate(
      * so every case in the same room looks different (SceneGenerator.placeRandom).
      */
     @SerialName("random_placement") val randomPlacement: Boolean = false,
+    /**
+     * With [randomPlacement]: clues go where they make sense in the case (forced-entry traces by
+     * the door, drugs laid out on a surface). Off for layouts made before this existed.
+     */
+    @SerialName("context_placement") val contextPlacement: Boolean = false,
     /** Flat tops evidence may rest on when [randomPlacement] is on. */
     val surfaces: List<TopSurface> = emptyList(),
 )

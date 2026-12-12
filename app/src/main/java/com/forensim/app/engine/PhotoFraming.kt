@@ -10,8 +10,11 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tan
 
-/** The two evidence photographs: an overall shot with the marker, then a close-up with a scale. */
-enum class ShotKind(val label: String) { OVERALL("Overall photo"), SCALE("Close-up with scale") }
+/**
+ * Scene photographs: [SCENE] is an overall view of the room as found (no item targeted); then, for
+ * each item, [OVERALL] shows it in context with its marker and [SCALE] is a close-up with a scale.
+ */
+enum class ShotKind(val label: String) { SCENE("Scene overview"), OVERALL("Item in context"), SCALE("Close-up with scale") }
 
 /** What the viewfinder is pointed at: the item, plus what must be in the same shot (marker or scale). */
 data class PhotoSubject(
@@ -33,6 +36,8 @@ enum class FramingIssue(val hint: String, val blocking: Boolean) {
     MARKER_MISSING("Keep the item's marker in the shot.", false),
     TOO_FAR("Zoom in so the item fills more of the frame.", false),
     OFF_CENTRE("Centre the item in the frame.", false),
+    /** Scene overviews show the whole area: a zoomed-in view isn't an overview. */
+    ZOOM_OUT("Zoom out so the photo shows the whole area.", true),
 }
 
 /**
@@ -53,9 +58,16 @@ object PhotoFraming {
     /** Frame edges (NDC) an item must stay inside to count as fully in the shot. */
     private const val EDGE = 0.96f
 
+    /** Widest zoom that still counts as a scene overview. */
+    const val SCENE_MAX_ZOOM = 1.5f
+
+    /** A scene overview: any direction, as long as the lens is wide. */
+    fun evaluateScene(zoom: Float): Framing =
+        Framing(1f, 0f, if (zoom > SCENE_MAX_ZOOM) listOf(FramingIssue.ZOOM_OUT) else emptyList())
+
     /** Overall shots show the item in its surroundings; close-ups fill the frame. */
-    private fun minUsable(kind: ShotKind) = if (kind == ShotKind.OVERALL) 0.05f else 0.22f
-    private fun minGood(kind: ShotKind) = if (kind == ShotKind.OVERALL) 0.12f else 0.32f
+    private fun minUsable(kind: ShotKind) = if (kind == ShotKind.SCALE) 0.22f else 0.05f
+    private fun minGood(kind: ShotKind) = if (kind == ShotKind.SCALE) 0.32f else 0.12f
 
     /** Screen rectangle (NDC, -1..1) of a box, or null when any part of it is behind the camera. */
     private data class Rect(val x0: Float, val y0: Float, val x1: Float, val y1: Float) {

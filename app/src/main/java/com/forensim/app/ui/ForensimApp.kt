@@ -61,7 +61,11 @@ fun ForensimApp(container: AppContainer) {
     val auth by container.auth.state.collectAsStateWithLifecycle()
     val passwordRecovery by container.auth.passwordRecovery.collectAsStateWithLifecycle()
     CompositionLocalProvider(LocalAppContainer provides container) {
-        ForensimTheme(preference = settings.theme, reducedMotion = settings.reducedMotion, font = settings.font) {
+        // Sign-in, sign-up and the reset-password page are always light; the theme setting
+        // (dark by default) applies once the person is inside the app.
+        val authPage = auth is AuthState.SignedOut || (auth is AuthState.SignedIn && passwordRecovery)
+        val theme = if (authPage) com.forensim.app.core.designsystem.ThemePreference.LIGHT else settings.theme
+        ForensimTheme(preference = theme, reducedMotion = settings.reducedMotion, font = settings.font) {
             SystemBarAppearance()
             // Root surface supplies background and default content colour for every screen.
             Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background, contentColor = MaterialTheme.colorScheme.onBackground) {

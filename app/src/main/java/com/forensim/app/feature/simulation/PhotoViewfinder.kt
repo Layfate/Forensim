@@ -268,7 +268,7 @@ internal fun PhotoPrint(shot: ShotResult?, image: ByteArray?, modifier: Modifier
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
                     }
                 }
-                Text("${s.label} · ${if (s.kind == ShotKind.OVERALL) "overall" else "close-up with scale"}", style = MaterialTheme.typography.bodySmall,
+                Text("${s.label} · ${when (s.kind) { ShotKind.SCENE -> "scene overview"; ShotKind.OVERALL -> "in context"; ShotKind.SCALE -> "close-up with scale" }}", style = MaterialTheme.typography.bodySmall,
                     color = Color(0xFF555555))
                 s.note?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Color(0xFF7A4A00), modifier = Modifier.padding(top = 2.dp)) }
             }

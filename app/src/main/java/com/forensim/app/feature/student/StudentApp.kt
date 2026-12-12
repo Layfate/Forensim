@@ -140,6 +140,14 @@ fun StudentApp(user: UserAccount) {
                 selected,
                 compactLabel = if (item.route == SimulateRoute) stringResource(R.string.nav_lab) else label,
                 prominent = item.prominent,
+                // Each tab's colour suits its icon: home blue, classes green, AR violet, profile amber.
+                accent = when (item.route) {
+                    HomeRoute -> com.forensim.app.core.designsystem.Accent.SKY
+                    LearnRoute -> com.forensim.app.core.designsystem.Accent.EMERALD
+                    ArRoute -> com.forensim.app.core.designsystem.Accent.VIOLET
+                    ProfileRoute -> com.forensim.app.core.designsystem.Accent.AMBER
+                    else -> null
+                },
             ) {
                 nav.navigateTopLevel(item.route)
             }

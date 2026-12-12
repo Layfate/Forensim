@@ -49,7 +49,8 @@ sealed interface SimSource {
     companion object {
         fun parse(arg: String): SimSource = when {
             arg.startsWith("training:") -> TrainingPart.of(arg.substringAfter(':').toIntOrNull())?.let { Train(it) } ?: Unavailable(arg)
-            arg.startsWith("case:") -> Case(arg.substringAfter(':'))
+            // Only a well-formed code is ever sent to the server.
+            arg.startsWith("case:") -> CaseCode.parseTyped(arg.substringAfter(':'))?.let { Case(it) } ?: Unavailable(arg)
             else -> Unavailable(arg)
         }
         fun training(part: Int) = "training:$part"
@@ -104,7 +105,10 @@ class SimulationViewModel(private val c: AppContainer, val source: SimSource, pr
 
     // Case report conclusion (professor cases only).
     var conclusionType by mutableStateOf<String?>(null)
-    var conclusionEvidence by mutableStateOf<Set<String>>(emptySet())
+    /** How each item relates to the conclusion (items not in the map: not said). */
+    var reasoning by mutableStateOf<Map<String, com.forensim.app.engine.Relation>>(emptyMap())
+    /** What still needs confirmation before the conclusion is final. */
+    var openQuestions by mutableStateOf("")
 
     init { load() }
 
@@ -114,7 +118,8 @@ class SimulationViewModel(private val c: AppContainer, val source: SimSource, pr
             stage = try {
                 SimStage.Briefing(brief().also { brief = it })
             } catch (e: ApiException) {
-                SimStage.Failed(e.message)
+                // Case codes get a specific reason (unknown code, closed, not your class...).
+                SimStage.Failed((source as? SimSource.Case)?.let { CaseCode.openError(e, it.code) } ?: e.message)
             }
         }
     }
@@ -299,7 +304,7 @@ class SimulationViewModel(private val c: AppContainer, val source: SimSource, pr
         }
         if (!game.hud.value.reportSubmitted) {
             // The GL loop is stopped in this stage, so stepping on the main thread is safe.
-            conclusionType?.let { game.post(GameAction.Conclude(it, conclusionEvidence.toList())) }
+            conclusionType?.let { game.post(GameAction.Conclude(it, reasoning, openQuestions)) }
             game.post(GameAction.SubmitReport)
             game.step(0f)
         }

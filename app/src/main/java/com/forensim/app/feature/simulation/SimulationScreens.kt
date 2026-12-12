@@ -41,7 +41,9 @@ import androidx.compose.material3.MaterialTheme
 import com.forensim.app.core.designsystem.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -168,6 +170,9 @@ fun ScenarioListScreen(
 ) {
     val vm = appViewModel(key = "sim-home-$professor") { ScenarioListViewModel(it, professor) }
     androidx.lifecycle.compose.LifecycleResumeEffect(Unit) { vm.load(); onPauseOrDispose { } }
+    // The finished case whose feedback is open.
+    var feedbackFor by remember { mutableStateOf<com.forensim.app.core.model.MyCase?>(null) }
+    feedbackFor?.let { k -> CaseFeedbackDialog(k) { feedbackFor = null } }
     ScreenScaffold(title = stringResource(R.string.title_simulate), actions = {
         IconButton(onClick = openControls) { Icon(Icons.Outlined.Tune, contentDescription = stringResource(R.string.control_settings)) }
     }) { padding ->
@@ -237,7 +242,7 @@ fun ScenarioListScreen(
                     })
                     mine.forEach { k ->
                         val waiting = home.pending.submissions.any { it.attemptId == k.attemptId }
-                        MyCaseCard(k, waiting, onOpen = { openScenario(SimSource.case(k.code)) })
+                        MyCaseCard(k, waiting, onFeedback = { feedbackFor = k }, onOpen = { openScenario(SimSource.case(k.code)) })
                     }
                 }
 
@@ -394,7 +399,10 @@ private fun BigCard(
  * open: resume. Finished practice case: run it again. Finished graded case or closed case: nothing.
  */
 @Composable
-private fun MyCaseCard(k: com.forensim.app.core.model.MyCase, waitingToSync: Boolean, professor: Boolean = false, onOpen: () -> Unit) {
+private fun MyCaseCard(
+    k: com.forensim.app.core.model.MyCase, waitingToSync: Boolean, professor: Boolean = false,
+    onFeedback: (() -> Unit)? = null, onOpen: () -> Unit,
+) {
     val cs = MaterialTheme.colorScheme
     val location = com.forensim.app.engine.scene.CaseLocations.byId(k.location)?.label ?: k.location
     val canOpen = k.active && !(k.finished && k.graded) && !waitingToSync
@@ -436,6 +444,11 @@ private fun MyCaseCard(k: com.forensim.app.core.model.MyCase, waitingToSync: Boo
                         Text("Tap to practise again", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
                     }
                 }
+                // Detailed feedback, once the professor has released it (practice cases: straight away).
+                if (onFeedback != null && k.finished && (!k.graded || k.feedbackReleased)) {
+                    com.forensim.app.core.designsystem.TextButton(onClick = onFeedback,
+                        modifier = Modifier.heightIn(min = Spacing.touchTarget)) { Text("View feedback") }
+                }
             }
             if (canOpen) com.forensim.app.core.designsystem.Chevron()
         }
@@ -467,10 +480,14 @@ private fun TrainingCard(part: com.forensim.app.engine.TrainingPart, unlocked: B
 /** "Join a case": type the 6-character code or scan the professor's QR. */
 @Composable
 private fun JoinCaseCard(onOpen: (String) -> Unit) {
-    val context = androidx.compose.ui.platform.LocalContext.current
     var code by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
-    var message by androidx.compose.runtime.remember { mutableStateOf<String?>(null) }
-    val parsed = CaseCode.parse(code)
+    var scanning by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    val parsed = CaseCode.parseTyped(code)
+    val message = CaseCode.typedProblem(code)
+    if (scanning) CaseQrScannerDialog(
+        onCode = { scanned -> scanning = false; code = scanned; onOpen(scanned) },
+        onDismiss = { scanning = false },
+    )
     ForensimCard {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.md)) {
             com.forensim.app.core.designsystem.IconTile(Icons.Outlined.QrCodeScanner, size = 52.dp)
@@ -483,7 +500,7 @@ private fun JoinCaseCard(onOpen: (String) -> Unit) {
         Spacer(Modifier.height(Spacing.md))
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
             com.forensim.app.core.designsystem.OutlinedTextField(
-                value = code, onValueChange = { code = CaseCode.clean(it); message = null },
+                value = code, onValueChange = { code = CaseCode.clean(it) },
                 label = { Text("Case code") }, placeholder = { Text("e.g. K7M2QX") }, singleLine = true,
                 textStyle = MaterialTheme.typography.titleMedium.copy(letterSpacing = androidx.compose.ui.unit.TextUnit(0.18f, androidx.compose.ui.unit.TextUnitType.Em)),
                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
@@ -493,11 +510,7 @@ private fun JoinCaseCard(onOpen: (String) -> Unit) {
                 modifier = Modifier.weight(1f),
             )
             androidx.compose.material3.FilledTonalIconButton(
-                onClick = {
-                    scanCaseQr(context, onCode = { scanned ->
-                        if (scanned == null) message = "That QR code isn't a ForenSim case." else { code = scanned; onOpen(scanned) }
-                    }, onError = { message = it })
-                },
+                onClick = { scanning = true },
                 modifier = Modifier.size(56.dp),
             ) { Icon(Icons.Outlined.QrCodeScanner, contentDescription = "Scan QR code") }
         }
@@ -524,6 +537,7 @@ fun SimulationSessionScreen(scenarioId: String, user: UserAccount, onExit: () ->
     androidx.activity.compose.BackHandler(enabled = onReport) { backToScene() }
     when (val s = vm.stage) {
         is SimStage.Playing -> GameScreen(s.game, onFinish = vm::endPlaying, onExit = leave,
+            caseLabel = vm.case?.code?.let { "Case $it" } ?: vm.title,
             onTrainingFinish = if (vm.source is SimSource.Train) vm::finishTraining else null)
         else -> ScreenScaffold(title = vm.title, onBack = if (onReport) backToScene else leave) { padding ->
             Column(Modifier.fillMaxSize().padding(padding)) {
@@ -549,6 +563,11 @@ private fun Briefing(vm: SimulationViewModel, s: SimStage.Briefing) {
         ReadableColumn {
             FeaturePanel(if (vm.source is SimSource.Train) brief.title else "Case briefing", brief.template.briefing,
                 Icons.AutoMirrored.Outlined.Assignment, category = brief.category)
+            if (vm.source !is SimSource.Train) {
+                Spacer(Modifier.height(Spacing.sm))
+                Banner("First responders have made the scene safe and taped it off. You take over from here: sign the entry log, " +
+                    "photograph the scene as you find it, then process what is linked to the incident.", Tone.NEUTRAL)
+            }
             SectionHeader(if (vm.source is SimSource.Train) "In this part" else "Objectives")
             brief.template.objectives.forEachIndexed { i, o -> Text("${i + 1}. $o", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(bottom = 4.dp)) }
             SectionHeader("Controls")
@@ -591,14 +610,19 @@ private fun Report(vm: SimulationViewModel, s: SimStage.Report) {
     val hud by game.hud.collectAsStateWithLifecycle()
     // The game loop is paused on this page, so the record only changes when the student returns to the scene.
     val items = androidx.compose.runtime.remember(game, hud) { game.reportItems() }
-    val custody = androidx.compose.runtime.remember(game, hud) { game.custody() }
     val facts = androidx.compose.runtime.remember(game, hud) { reportFacts(game.eventLog()) }
     val reportedAt = androidx.compose.runtime.remember(game) { java.time.Instant.now() }
     val isCase = vm.source is SimSource.Case
     val checks = reportChecks(
         items = items, logSigned = hud.logSigned, mode = game.mode, found = hud.found, total = hud.total,
-        needsConclusion = vm.needsConclusion, isCase = isCase, supportingEvidence = vm.conclusionEvidence.size,
+        needsConclusion = vm.needsConclusion, isCase = isCase, classified = vm.reasoning.size,
+        openQuestions = vm.openQuestions, sceneShots = hud.sceneShots,
     )
+    val scenePhotos = androidx.compose.runtime.remember(game, hud.sceneShots) {
+        (1..hud.sceneShots).mapNotNull { n ->
+            game.photoOf("${com.forensim.app.engine.SCENE_ID}:$n", com.forensim.app.engine.ShotKind.SCENE)?.let { "Scene photo $n" to it }
+        }
+    }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(Spacing.md)) {
         ReadableColumn {
             // 1. Summary: what case, who, when, how long.
@@ -608,8 +632,22 @@ private fun Report(vm: SimulationViewModel, s: SimStage.Report) {
                 investigator = vm.investigatorName,
                 facts = facts, items = items, reportedAt = reportedAt,
             )
-            // The decision (what happened, which evidence shows it) before the item record.
-            if (isCase) Conclusion(vm, custody)
+            // Overall photos of the scene as found.
+            SectionHeader("Scene photos (${hud.sceneShots})")
+            when {
+                hud.sceneShots == 0 -> Text("No overall photos of the scene were taken.", style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                scenePhotos.isEmpty() -> Text("${hud.sceneShots} overall photo(s) recorded in an earlier session.",
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                else -> scenePhotos.chunked(2).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm), modifier = Modifier.padding(bottom = Spacing.sm)) {
+                        row.forEach { (caption, bytes) -> PhotoThumb(caption, bytes, Modifier.weight(1f)) }
+                        if (row.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+            // The decision (what happened, how the evidence bears on it) before the item record.
+            if (isCase) Conclusion(vm, items)
             // 2. Every item worked on, with a tick for each procedure step.
             SectionHeader("Evidence (${items.size})")
             if (items.isEmpty()) {
@@ -618,7 +656,7 @@ private fun Report(vm: SimulationViewModel, s: SimStage.Report) {
             }
             items.forEach { item ->
                 val photos = listOfNotNull(
-                    game.photoOf(item.evidenceId, com.forensim.app.engine.ShotKind.OVERALL)?.let { "Overall" to it },
+                    game.photoOf(item.evidenceId, com.forensim.app.engine.ShotKind.OVERALL)?.let { "In context" to it },
                     game.photoOf(item.evidenceId, com.forensim.app.engine.ShotKind.SCALE)?.let { "Close-up with scale" to it },
                 )
                 ReportItemCard(item, vm.investigatorName, showContamination = game.mode != SimMode.ASSESSMENT, photos = photos)
@@ -644,20 +682,24 @@ private fun Report(vm: SimulationViewModel, s: SimStage.Report) {
     }
 }
 
-/** Professor cases: "What happened here?" (a dropdown) and "Which evidence shows it?" */
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+/**
+ * Professor cases: what happened (a dropdown, including "Insufficient evidence"), how each item
+ * bears on it (supports, contradicts, uncertain), and what still needs confirmation.
+ */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun Conclusion(vm: SimulationViewModel, custody: List<com.forensim.app.engine.CustodyEntry>) {
+private fun Conclusion(vm: SimulationViewModel, items: List<com.forensim.app.engine.ReportItem>) {
     SectionHeader("Your conclusion")
-    Text("What happened here? Base it on the evidence you recovered.", style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Text("What happened here? Base it on what you documented and recovered. If the evidence doesn't show it, say so.",
+        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     Spacer(Modifier.height(Spacing.sm))
-    val types = com.forensim.app.engine.scene.CaseType.entries
-    val chosen = types.firstOrNull { it.key == vm.conclusionType }
+    val insufficient = com.forensim.app.engine.GameAction.Conclude.INSUFFICIENT
+    val types = com.forensim.app.engine.scene.CaseType.entries.map { it.key to it.label } + (insufficient to "Insufficient evidence to conclude")
+    val chosen = types.firstOrNull { it.first == vm.conclusionType }
     var open by androidx.compose.runtime.remember { mutableStateOf(false) }
     androidx.compose.material3.ExposedDropdownMenuBox(expanded = open, onExpandedChange = { open = it }) {
         androidx.compose.material3.OutlinedTextField(
-            value = chosen?.label ?: "",
+            value = chosen?.second ?: "",
             onValueChange = {},
             readOnly = true,
             singleLine = true,
@@ -670,31 +712,164 @@ private fun Conclusion(vm: SimulationViewModel, custody: List<com.forensim.app.e
         ExposedDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             types.forEach { t ->
                 androidx.compose.material3.DropdownMenuItem(
-                    text = { Text(t.label, style = MaterialTheme.typography.bodyLarge) },
-                    onClick = { vm.conclusionType = t.key; vm.error = null; open = false },
+                    text = { Text(t.second, style = MaterialTheme.typography.bodyLarge) },
+                    onClick = { vm.conclusionType = t.first; vm.error = null; open = false },
                     trailingIcon = if (t == chosen) ({ Icon(androidx.compose.material.icons.Icons.Outlined.Check, contentDescription = "Selected") }) else null,
                     contentPadding = androidx.compose.material3.ExposedDropdownMenuDefaults.ItemContentPadding,
                 )
             }
         }
     }
-    if (custody.isNotEmpty()) {
+    if (items.isNotEmpty()) {
         Spacer(Modifier.height(Spacing.md))
-        Text("Which evidence shows it? Tick only the items that point to your conclusion.", style = MaterialTheme.typography.bodyMedium,
+        Text("How does each item bear on your conclusion? Mark what supports it, what contradicts it, and what stays uncertain " +
+            "until confirmed. Leave an item unmarked if it says nothing either way.", style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(Spacing.xs))
         ForensimCard {
-            custody.forEach { e ->
-                val checked = e.evidenceId in vm.conclusionEvidence
-                Row(Modifier.fillMaxWidth().heightIn(min = Spacing.touchTarget)
-                    .clickable { vm.conclusionEvidence = if (checked) vm.conclusionEvidence - e.evidenceId else vm.conclusionEvidence + e.evidenceId },
-                    verticalAlignment = Alignment.CenterVertically) {
-                    androidx.compose.material3.Checkbox(checked = checked, onCheckedChange = null)
-                    Spacer(Modifier.size(Spacing.sm))
-                    Text((e.itemNumber?.let { "Item $it · " } ?: "") + e.description, style = MaterialTheme.typography.bodyLarge)
+            items.forEachIndexed { i, e ->
+                if (i > 0) HorizontalDivider(Modifier.padding(vertical = Spacing.sm))
+                val name = (e.itemNumber?.let { "Item $it · " } ?: "") + e.description
+                Text(name, style = MaterialTheme.typography.titleSmall)
+                Text(when {
+                    e.collected -> "Collected"
+                    e.leftInPlace -> "Left in place" + (e.note?.let { ": $it" } ?: "")
+                    else -> "Documented"
+                }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(Spacing.xs))
+                androidx.compose.foundation.layout.FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                    modifier = Modifier.semantics { contentDescription = "How $name relates to your conclusion" },
+                ) {
+                    com.forensim.app.engine.Relation.entries.forEach { rel ->
+                        val on = vm.reasoning[e.evidenceId] == rel
+                        androidx.compose.material3.FilterChip(
+                            selected = on,
+                            onClick = { vm.reasoning = if (on) vm.reasoning - e.evidenceId else vm.reasoning + (e.evidenceId to rel) },
+                            label = { Text(rel.label) },
+                            leadingIcon = if (on) ({ Icon(androidx.compose.material.icons.Icons.Outlined.Check, contentDescription = null) }) else null,
+                            modifier = Modifier.heightIn(min = Spacing.touchTarget),
+                        )
+                    }
                 }
             }
         }
+    }
+    Spacer(Modifier.height(Spacing.md))
+    androidx.compose.material3.OutlinedTextField(
+        value = vm.openQuestions,
+        onValueChange = { vm.openQuestions = it.take(600) },
+        label = { Text("What still needs confirmation?") },
+        supportingText = { Text("For example lab results, comparisons or interviews that would confirm or rule out your conclusion.") },
+        minLines = 3,
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+/**
+ * A finished case's detailed feedback, fetched through the server's permission check
+ * (get_simulation_feedback): it is only there once the professor has released it.
+ */
+@Composable
+private fun CaseFeedbackDialog(k: com.forensim.app.core.model.MyCase, onDismiss: () -> Unit) {
+    val c = com.forensim.app.ui.LocalAppContainer.current
+    var state by remember(k.attemptId) { mutableStateOf<Result<com.forensim.app.core.model.SimFeedbackSummary>?>(null) }
+    LaunchedEffect(k.attemptId) {
+        state = try { Result.success(c.simulation.attemptFeedback(k.attemptId)) } catch (e: com.forensim.app.core.network.ApiException) { Result.failure(e) }
+    }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(k.title) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                val r = state
+                when {
+                    r == null -> LoadingState()
+                    r.isFailure -> Banner(r.exceptionOrNull()?.message ?: "Feedback couldn't be loaded.", Tone.ERROR)
+                    else -> {
+                        val s = r.getOrThrow()
+                        Text("Score: " + (s.score?.pct(s.maxScore) ?: "-"), style = MaterialTheme.typography.titleSmall)
+                        val fb = s.feedback
+                        if (fb == null) Banner("Detailed feedback will appear here when your professor releases it.", Tone.NEUTRAL)
+                        else SimFeedbackDetails(fb)
+                    }
+                }
+            }
+        },
+        confirmButton = { com.forensim.app.core.designsystem.TextButton(onClick = onDismiss) { Text("Close") } },
+    )
+}
+
+/** Detailed feedback on a scored case run: conclusion, what each item was, scene management, each item's handling. */
+@Composable
+internal fun SimFeedbackDetails(fb: com.forensim.app.core.model.SimFeedback) {
+    Column {
+        fb.conclusion?.let { c ->
+            SectionHeader("Your conclusion")
+            ForensimCard {
+                val chosen = if (c.insufficient) "Insufficient evidence"
+                    else com.forensim.app.engine.scene.CaseType.from(c.chosenType)?.label ?: "None"
+                val actual = com.forensim.app.engine.scene.CaseType.from(c.correctType)?.label ?: c.correctType.orEmpty()
+                Row { Text("What happened", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f)); Text("${c.earned.toInt()}/${c.possible.toInt()}") }
+                Text(if (c.typeCorrect) "$chosen — correct." else "You said $chosen. The evidence shows $actual.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (c.typeCorrect) ForensimTheme.colors.success else MaterialTheme.colorScheme.error)
+                Text("Key evidence cited: ${c.supportingCorrect} of ${c.supportingPossible}" +
+                    (if (c.supportingWrong > 0) " · ${c.supportingWrong} not relevant" else "") +
+                    (if (c.redHerringsCited > 0) " · ${c.redHerringsCited} distractor(s)" else ""), style = MaterialTheme.typography.bodySmall)
+                Text("Weighed evidence that doesn't fit: ${c.alternativesPoint.toInt()}/1 · " +
+                    "Said what needs confirmation: ${c.confirmationPoint.toInt()}/1", style = MaterialTheme.typography.bodySmall)
+                c.notes.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
+            }
+            if (c.itemRoles.isNotEmpty()) {
+                SectionHeader("What each item was")
+                c.itemRoles.forEach { role -> ItemRoleCard(role) }
+            }
+        }
+        if (fb.globalIssues.isNotEmpty()) {
+            SectionHeader("Scene management")
+            fb.globalIssues.forEach { Text("• $it", style = MaterialTheme.typography.bodyMedium) }
+        }
+        SectionHeader("Evidence")
+        fb.evidence.forEach { e ->
+            val name = EvidenceType.from(e.type)?.displayName ?: e.type
+            ForensimCard(Modifier.padding(bottom = Spacing.sm)) {
+                if (e.redHerring || EvidenceType.from(e.type)?.redHerring == true) {
+                    Text(name, style = MaterialTheme.typography.titleSmall)
+                    Text(if (e.leftInPlace) "Distractor, left in place: that was enough. Only citing it as proof would cost points."
+                        else "Distractor: not linked to the incident. Collecting it earned nothing extra; citing it as proof would cost points.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    e.note?.let { Text("Your note: $it", style = MaterialTheme.typography.bodySmall) }
+                    return@ForensimCard
+                }
+                Row { Text(name, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f)); Text("${e.earned.toInt()}/${e.possible.toInt()}") }
+                if (e.issues.isEmpty()) Text("Handled correctly.", style = MaterialTheme.typography.bodySmall, color = ForensimTheme.colors.success)
+                e.issues.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
+            }
+        }
+    }
+}
+
+/** After grading: what an item really was (key, relevant or a distractor), what you did with it and what you said. */
+@Composable
+internal fun ItemRoleCard(role: com.forensim.app.core.model.ItemRoleFeedback) {
+    val name = EvidenceType.from(role.type)?.displayName ?: role.type
+    ForensimCard(Modifier.padding(bottom = Spacing.sm)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(name, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+            com.forensim.app.core.designsystem.StatusChip(
+                when (role.role) { "key" -> "Key evidence"; "distractor" -> "Distractor"; else -> "Relevant" },
+                when (role.role) { "key" -> Tone.SUCCESS; "distractor" -> Tone.NEUTRAL; else -> Tone.PRIMARY },
+            )
+        }
+        Text(
+            listOfNotNull(
+                when (role.handled) { "collected" -> "You collected it"; "left" -> "You left it in place"; "documented" -> "You documented it"; else -> "Not processed" },
+                com.forensim.app.engine.Relation.from(role.relation)?.let { "you said: ${it.label.lowercase()}" },
+            ).joinToString(", "),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(role.explanation, style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -748,7 +923,11 @@ private fun Result(vm: SimulationViewModel, s: SimStage.Result, onExit: () -> Un
                     stats = listOfNotNull(
                         evidence?.filter { !it.redHerring && EvidenceType.from(it.type)?.redHerring != true }
                             ?.let { list -> "Evidence handled" to "${list.count { it.issues.isEmpty() }} of ${list.size}" },
-                        r.feedback?.conclusion?.let { "Conclusion" to if (it.typeCorrect) "Correct" else "Incorrect" },
+                        r.feedback?.conclusion?.let { "Conclusion" to when {
+                            it.typeCorrect -> "Correct"
+                            it.insufficient -> "Insufficient"
+                            else -> "Incorrect"
+                        } },
                         r.passed?.let { "Standard" to if (it) "Met" else "Not yet met" },
                     ),
                 )
@@ -757,40 +936,7 @@ private fun Result(vm: SimulationViewModel, s: SimStage.Result, onExit: () -> Un
                     Spacer(Modifier.height(Spacing.md))
                     Banner("Detailed feedback will appear in your case history when your professor releases it.", Tone.NEUTRAL)
                 } else {
-                    fb.conclusion?.let { c ->
-                        SectionHeader("Your conclusion")
-                        ForensimCard {
-                            val chosen = com.forensim.app.engine.scene.CaseType.from(c.chosenType)?.label ?: "None"
-                            val actual = com.forensim.app.engine.scene.CaseType.from(c.correctType)?.label ?: c.correctType.orEmpty()
-                            Row { Text("What happened", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f)); Text("${c.earned.toInt()}/${c.possible.toInt()}") }
-                            Text(if (c.typeCorrect) "$chosen — correct." else "You said $chosen. The evidence shows $actual.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = if (c.typeCorrect) ForensimTheme.colors.success else MaterialTheme.colorScheme.error)
-                            Text("Key evidence cited: ${c.supportingCorrect} of ${c.supportingPossible}" +
-                                (if (c.supportingWrong > 0) " · ${c.supportingWrong} not relevant" else "") +
-                                (if (c.redHerringsCited > 0) " · ${c.redHerringsCited} red herring(s)" else ""), style = MaterialTheme.typography.bodySmall)
-                            c.notes.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
-                        }
-                    }
-                    if (fb.globalIssues.isNotEmpty()) {
-                        SectionHeader("Scene management")
-                        fb.globalIssues.forEach { Text("• $it", style = MaterialTheme.typography.bodyMedium) }
-                    }
-                    SectionHeader("Evidence")
-                    fb.evidence.forEach { e ->
-                        val name = EvidenceType.from(e.type)?.displayName ?: e.type
-                        ForensimCard(Modifier.padding(bottom = Spacing.sm)) {
-                            if (e.redHerring || EvidenceType.from(e.type)?.redHerring == true) {
-                                Text(name, style = MaterialTheme.typography.titleSmall)
-                                Text("Red herring: not connected to the case. Processing it earned and cost nothing; citing it as proof would.",
-                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                return@ForensimCard
-                            }
-                            Row { Text(name, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f)); Text("${e.earned.toInt()}/${e.possible.toInt()}") }
-                            if (e.issues.isEmpty()) Text("Handled correctly.", style = MaterialTheme.typography.bodySmall, color = ForensimTheme.colors.success)
-                            e.issues.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
-                        }
-                    }
+                    SimFeedbackDetails(fb)
                 }
             } else {
                 val clean = s.localIssues.isEmpty()

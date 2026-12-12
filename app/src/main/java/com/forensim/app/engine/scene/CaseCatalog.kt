@@ -91,13 +91,19 @@ data class CaseLocation(
     val addedSpots: Map<Int, Set<String>> = emptyMap(),
     /** First layout version that places evidence at random; null = always on the fixed spots. */
     val randomSince: Int? = null,
+    /**
+     * First layout version that places clues where they make sense (forced-entry traces near the
+     * door, drug paraphernalia laid out on a surface). Older cases keep their original layout.
+     */
+    val contextSince: Int? = null,
 ) {
     /** The layout a case made with [caseVersion] was generated in (same seed -> same scene). */
     fun templateFor(caseVersion: Int): ScenarioTemplate {
         val random = randomSince != null && caseVersion >= randomSince
+        val context = contextSince != null && caseVersion >= contextSince
         val spots = if (caseVersion >= version) template.spawnPoints
         else template.spawnPoints.filter { p -> addedSpots.none { (v, ids) -> v > caseVersion && p.id in ids } }
-        return template.copy(spawnPoints = spots, randomPlacement = random)
+        return template.copy(spawnPoints = spots, randomPlacement = random, contextPlacement = random && context)
     }
 }
 
@@ -116,7 +122,7 @@ object CaseLocations {
     )
 
     /** The template with random placement on: [tops] become its surfaces. */
-    private fun ScenarioTemplate.randomOn(vararg tops: Top): ScenarioTemplate = copy(randomPlacement = true, surfaces = tops.map { t ->
+    private fun ScenarioTemplate.randomOn(vararg tops: Top): ScenarioTemplate = copy(randomPlacement = true, contextPlacement = true, surfaces = tops.map { t ->
         val f = furniture.first { it.id == t.id }
         TopSurface(t.surfaceId, t.label, f.x - f.w / 2 + t.inset + t.left, f.z - f.d / 2 + t.inset + t.back,
             f.x + f.w / 2 - t.inset - t.right, f.z + f.d / 2 - t.inset - t.front, t.y ?: f.h)
@@ -131,9 +137,11 @@ object CaseLocations {
 
     private fun objectives() = listOf(
         "Sign the scene entry log and put on gloves",
-        "Find, mark and photograph every item (with and without scale)",
-        "Collect and package each item correctly",
-        "Decide what happened and which evidence shows it",
+        "Photograph the scene as you find it, before placing any marker",
+        "Mark and photograph items in context, then close up with a scale",
+        "Collect and package what is linked to the incident; document and leave the rest",
+        "Change gloves between items and hand sealed evidence over",
+        "Decide what happened (or that the evidence is insufficient) and what still needs confirmation",
         "Submit your case report",
     )
 
@@ -153,7 +161,7 @@ object CaseLocations {
     )
 
     // Version 4 (2026-11): random placement. Versions 1-3 keep their fixed spots.
-    val RESIDENCE = CaseLocation("residence", "Residence (living room)", 4, ScenarioTemplate(
+    val RESIDENCE = CaseLocation("residence", "Residence (living room)", 5, ScenarioTemplate(
         evidenceCount = 3,
         objectives = objectives(),
         room = RoomSpec(7f, 8f, 2.8f, "#3A4558", "#4A3F35"),
@@ -190,7 +198,7 @@ object CaseLocations {
     ).randomOn(
         Top("coffee_table", "glass coffee table"), Top("side_table", "side table"),
         Top("tv_cabinet", "top of the TV cabinet"), Top("drawer_chest", "top of the drawer chest"),
-    ), addedSpots = mapOf(2 to ADDED_IN_V2, 3 to RESIDENCE_MORE.ids()), randomSince = 4)
+    ), addedSpots = mapOf(2 to ADDED_IN_V2, 3 to RESIDENCE_MORE.ids()), randomSince = 4, contextSince = 5)
 
     private val APARTMENT_MORE = listOf(
         sp("floor_dining_s", "floor south of the dining table", 4.5f, 7.0f),
@@ -205,7 +213,7 @@ object CaseLocations {
         sp("desk_top_3", "left side of the desk", 0.7f, 1.0f, 0.75f),
     )
 
-    val APARTMENT = CaseLocation("apartment", "Apartment", 4, ScenarioTemplate(
+    val APARTMENT = CaseLocation("apartment", "Apartment", 5, ScenarioTemplate(
         evidenceCount = 4,
         objectives = objectives(),
         room = RoomSpec(9f, 10f, 2.8f, "#3B4A52", "#544636"),
@@ -240,7 +248,7 @@ object CaseLocations {
     ).randomOn(
         Top("desk", "desk surface"), Top("dining_table", "glass dining table"),
         Top("cabinet", "top of the cabinet"), Top("bed", "bedspread", back = 0.12f),
-    ), addedSpots = mapOf(2 to ADDED_IN_V2, 3 to APARTMENT_MORE.ids()), randomSince = 4)
+    ), addedSpots = mapOf(2 to ADDED_IN_V2, 3 to APARTMENT_MORE.ids()), randomSince = 4, contextSince = 5)
 
     private val OFFICE_MORE = listOf(
         sp("floor_meeting_e", "floor east of the meeting table", 6.0f, 6.0f),
@@ -254,7 +262,7 @@ object CaseLocations {
         sp("filing_top_2", "back of the filing cabinet", 9.5f, 1.95f, 1.4f),
     )
 
-    val OFFICE = CaseLocation("office", "Office", 4, ScenarioTemplate(
+    val OFFICE = CaseLocation("office", "Office", 5, ScenarioTemplate(
         evidenceCount = 4,
         objectives = objectives(),
         room = RoomSpec(10f, 9f, 3.0f, "#424B5A", "#3F4148"),
@@ -291,7 +299,7 @@ object CaseLocations {
         // The monitor stands at the back of each desk.
         Top("desk_a", "desk A surface", back = 0.34f), Top("desk_b", "desk B surface", back = 0.34f),
         Top("meeting_table", "glass meeting table"), Top("filing", "top of the filing cabinet"),
-    ), addedSpots = mapOf(2 to ADDED_IN_V2, 3 to OFFICE_MORE.ids()), randomSince = 4)
+    ), addedSpots = mapOf(2 to ADDED_IN_V2, 3 to OFFICE_MORE.ids()), randomSince = 4, contextSince = 5)
 
     private val STORE_MORE = listOf(
         sp("floor_back_wall", "floor by the back wall", 4.0f, 1.0f),
@@ -304,7 +312,7 @@ object CaseLocations {
         sp("shelf_b_top_2", "top of the east shelf, far end", 6.3f, 3.0f, 1.4f),
     )
 
-    val STORE = CaseLocation("store", "Convenience store", 3, ScenarioTemplate(
+    val STORE = CaseLocation("store", "Convenience store", 4, ScenarioTemplate(
         evidenceCount = 4,
         objectives = objectives(),
         room = RoomSpec(10f, 8f, 3.0f, "#4A5560", "#5C5A52"),
@@ -339,7 +347,7 @@ object CaseLocations {
     ).randomOn(
         Top("counter", "counter top"), Top("display", "glass display table"),
         Top("shelf_a", "top of the west shelf"), Top("shelf_b", "top of the east shelf"),
-    ), addedSpots = mapOf(2 to STORE_MORE.ids()), randomSince = 3)
+    ), addedSpots = mapOf(2 to STORE_MORE.ids()), randomSince = 3, contextSince = 4)
 
     private val WAREHOUSE_MORE = listOf(
         sp("floor_bench_n", "floor north of the workbench", 6.5f, 3.8f),
@@ -352,7 +360,7 @@ object CaseLocations {
         sp("crate_a_top_3", "near corner of the large crate", 1.6f, 1.6f, 1.0f),
     )
 
-    val WAREHOUSE = CaseLocation("warehouse", "Warehouse", 3, ScenarioTemplate(
+    val WAREHOUSE = CaseLocation("warehouse", "Warehouse", 4, ScenarioTemplate(
         evidenceCount = 4,
         objectives = objectives(),
         room = RoomSpec(12f, 10f, 3.6f, "#4F4A44", "#55534E"),
@@ -387,12 +395,12 @@ object CaseLocations {
     ).randomOn(
         Top("crates_a", "top of the large crate", inset = 0.1f), Top("crates_b", "top of the low crates", inset = 0.1f),
         Top("workbench", "workbench"), Top("pallet", "pallet"),
-    ), addedSpots = mapOf(2 to WAREHOUSE_MORE.ids()), randomSince = 3)
+    ), addedSpots = mapOf(2 to WAREHOUSE_MORE.ids()), randomSince = 3, contextSince = 4)
 
     // ---------------------------------------------------------------------------- rooms added 2026-11
     // Random placement from their first version, so they have no fixed spots.
 
-    val HOTEL_ROOM = CaseLocation("hotel_room", "Hotel room", 1, ScenarioTemplate(
+    val HOTEL_ROOM = CaseLocation("hotel_room", "Hotel room", 2, ScenarioTemplate(
         objectives = objectives(),
         room = RoomSpec(8f, 7f, 2.7f, "#5B5148", "#4E5A66"),
         door = DoorSpec("south", 6.6f, 1.0f),
@@ -412,9 +420,9 @@ object CaseLocations {
     ).randomOn(
         Top("hotel_bed", "bed", back = 0.35f), Top("nightstand_l", "left bedside table"), Top("nightstand_r", "right bedside table"),
         Top("writing_desk", "writing desk"), Top("tv_dresser", "top of the dresser"), Top("service_cart", "room-service trolley"),
-    ), randomSince = 1)
+    ), randomSince = 1, contextSince = 2)
 
-    val KITCHEN = CaseLocation("kitchen", "Kitchen", 1, ScenarioTemplate(
+    val KITCHEN = CaseLocation("kitchen", "Kitchen", 2, ScenarioTemplate(
         objectives = objectives(),
         room = RoomSpec(7f, 6f, 2.7f, "#5E6E60", "#8A8478"),
         door = DoorSpec("south", 1.2f, 1.0f),
@@ -436,9 +444,9 @@ object CaseLocations {
         Top("kitchen_counter", "kitchen counter, left of the sink", right = 3.25f, surfaceId = "counter_left"),
         Top("kitchen_counter", "kitchen counter, by the hob", left = 2.05f, right = 1.25f, surfaceId = "counter_mid"),
         Top("kitchen_island", "kitchen island", front = 0.25f), Top("kitchen_table", "kitchen table"),
-    ), randomSince = 1)
+    ), randomSince = 1, contextSince = 2)
 
-    val GARAGE = CaseLocation("garage", "Garage", 1, ScenarioTemplate(
+    val GARAGE = CaseLocation("garage", "Garage", 2, ScenarioTemplate(
         objectives = objectives(),
         room = RoomSpec(8f, 9f, 3.0f, "#6B6E70", "#6E6C68"),
         door = DoorSpec("south", 1.0f, 1.0f),
@@ -456,9 +464,9 @@ object CaseLocations {
         evidencePool = emptyList(),
     ).randomOn(
         Top("garage_bench", "workbench"), Top("tool_chest", "top of the tool chest"), Top("chest_freezer", "lid of the chest freezer"),
-    ), randomSince = 1)
+    ), randomSince = 1, contextSince = 2)
 
-    val BAR = CaseLocation("bar", "Bar", 1, ScenarioTemplate(
+    val BAR = CaseLocation("bar", "Bar", 2, ScenarioTemplate(
         objectives = objectives(),
         room = RoomSpec(11f, 8f, 3.2f, "#3E312A", "#4A3426"),
         door = DoorSpec("south", 9.4f, 1.2f),
@@ -479,9 +487,9 @@ object CaseLocations {
         Top("bar_counter", "bar top"), Top("back_bar", "back bar"),
         Top("pool_table", "pool table felt", inset = 0.14f, y = 0.78f),
         Top("pub_table_a", "high table near the bar", inset = 0.17f), Top("pub_table_b", "high table by the window", inset = 0.17f),
-    ), randomSince = 1)
+    ), randomSince = 1, contextSince = 2)
 
-    val CLASSROOM = CaseLocation("classroom", "Classroom", 1, ScenarioTemplate(
+    val CLASSROOM = CaseLocation("classroom", "Classroom", 2, ScenarioTemplate(
         objectives = objectives(),
         room = RoomSpec(10f, 8f, 3.0f, "#7E8C6C", "#9A9488"),
         door = DoorSpec("south", 8.8f, 1.0f),
@@ -503,7 +511,7 @@ object CaseLocations {
         Top("student_desks_a", "front-left row of desks", front = 0.5f), Top("student_desks_b", "front-right row of desks", front = 0.5f),
         Top("student_desks_c", "back-left row of desks", front = 0.5f), Top("student_desks_d", "back-right row of desks", front = 0.5f),
         Top("class_cabinet", "top of the supply cabinet"),
-    ), randomSince = 1)
+    ), randomSince = 1, contextSince = 2)
 
     private fun List<SpawnPoint>.ids() = map { it.id }.toSet()
 
@@ -551,7 +559,7 @@ object CaseFactory {
             val types = (if (h > 0) picks.shuffled(random) else picks).sortedBy { EvidenceType.from(it)?.surfaces?.size ?: 9 }
             val manifest = types.mapIndexed { i, t -> ManifestItem("ev_${i + 1}", t) }
             val seed = random.nextInt(1, Int.MAX_VALUE)
-            val ok = runCatching { SceneGenerator.generate(location.template, manifest, seed, victim) }.isSuccess
+            val ok = runCatching { SceneGenerator.generate(location.templateFor(location.version), manifest, seed, victim) }.isSuccess
             if (ok) return CaseDraft(type, location, seed, manifest, victim)
         }
         throw SceneGenerationException("Could not build a ${type.label.lowercase()} scene in the ${location.label.lowercase()}")
@@ -568,12 +576,14 @@ object Training {
             TrainingPart.SOLO -> "Now process the scene from start to finish on your own: document, collect each item with the right technique, package it correctly and submit your report."
         },
         objectives = when (part) {
-            TrainingPart.BASICS -> listOf("Sign the scene entry log and put on gloves", "Mark, photograph and scale-photograph each item",
-                "Collect each item with the right tool", "Package, seal and label each item")
-            TrainingPart.PACKAGING -> listOf("Document each item before moving it", "Swab the blood; use forceps for the hair and glass",
-                "Choose the right container: paper bag, plastic bag or evidence box", "Seal and label each package")
-            TrainingPart.SOLO -> listOf("Document every item first", "Collect with the right tool (print kit, swab, forceps...)",
-                "Package each item in the right container", "Submit your case report")
+            TrainingPart.BASICS -> listOf("Sign the scene entry log and put on gloves", "Photograph the scene as you find it",
+                "Mark, photograph and scale-photograph each item", "Collect each item with the right tool, in fresh gloves",
+                "Package, seal and label each item, then hand it over")
+            TrainingPart.PACKAGING -> listOf("Photograph the scene, then document each item before moving it",
+                "Swab the blood; use forceps for the hair and glass; change gloves between items",
+                "Choose the right container: paper bag, plastic bag or evidence box", "Seal, label and hand over each package")
+            TrainingPart.SOLO -> listOf("Photograph the scene, then document every item", "Collect with the right tool (print kit, swab, forceps...)",
+                "Package each item in the right container and hand it over", "Submit your case report")
         },
         practiceGuide = true,
     )

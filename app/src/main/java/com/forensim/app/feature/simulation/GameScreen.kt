@@ -52,6 +52,7 @@ import androidx.compose.material.icons.outlined.Backpack
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.CenterFocusStrong
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.FrontHand
 import androidx.compose.material.icons.outlined.Inventory2
@@ -113,7 +114,10 @@ import com.forensim.app.core.data.GraphicsQuality
 import com.forensim.app.core.designsystem.ForensimTheme
 import com.forensim.app.core.designsystem.LocalReducedMotion
 import com.forensim.app.core.designsystem.Spacing
+import com.forensim.app.engine.CaseStage
 import com.forensim.app.engine.CoachTone
+import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.Panorama
 import com.forensim.app.engine.GameAction
 import com.forensim.app.engine.HudState
 import com.forensim.app.engine.SimMode
@@ -141,12 +145,17 @@ private fun toolIcon(t: Tool): ImageVector = when (t) {
 }
 
 @Composable
-fun GameScreen(game: SimulationGame, onFinish: () -> Unit, onTrainingFinish: (() -> Unit)? = null, onExit: (() -> Unit)? = null) {
+fun GameScreen(game: SimulationGame, onFinish: () -> Unit, onTrainingFinish: (() -> Unit)? = null, onExit: (() -> Unit)? = null,
+               caseLabel: String = "Practice scene") {
     val container = LocalAppContainer.current
     val settings by container.settings.settings.collectAsStateWithLifecycle(initialValue = AppSettings())
     val controls = settings.controls
     val hud by game.hud.collectAsStateWithLifecycle()
     var panel by remember { mutableStateOf<String?>(null) } // "pause" | "inventory"
+    // The packaging bench, open for this collected item (the scene is paused meanwhile).
+    var bench by remember { mutableStateOf<String?>(null) }
+    // "Document and leave": the item whose note is being written.
+    var leaving by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val anchors = remember { GuideAnchors() }
     val guidedTool = (hud.guide as? com.forensim.app.engine.GuideTarget.ToolChip)?.tool
@@ -155,6 +164,7 @@ fun GameScreen(game: SimulationGame, onFinish: () -> Unit, onTrainingFinish: (()
     val photo = hud.photo
     BackHandler {
         when {
+            bench != null -> bench = null
             photo != null -> game.post(GameAction.CancelPhoto)
             else -> panel = if (panel == null) "pause" else null
         }
@@ -194,14 +204,14 @@ fun GameScreen(game: SimulationGame, onFinish: () -> Unit, onTrainingFinish: (()
     // Optional gyro look (off by default, disabled when unsupported).
     val context = LocalContext.current
     val gyro = remember { GyroController(context) { yaw, pitch -> game.input.addLook(yaw, pitch) } }
-    DisposableEffect(controls.gyroEnabled, panel) {
+    DisposableEffect(controls.gyroEnabled, panel, bench) {
         gyro.gain = controls.gyroGain
-        if (controls.gyroEnabled && gyro.isSupported && panel == null) gyro.start() else gyro.stop()
+        if (controls.gyroEnabled && gyro.isSupported && panel == null && bench == null) gyro.start() else gyro.stop()
         onDispose { gyro.stop() }
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        GameSurface(renderer, controls.graphics, controls.fieldOfView)
+        GameSurface(renderer, controls.graphics, controls.fieldOfView, paused = bench != null)
 
         if (photo != null) {
             PhotoViewfinder(
@@ -257,11 +267,15 @@ fun GameScreen(game: SimulationGame, onFinish: () -> Unit, onTrainingFinish: (()
                 if (controls.gyroEnabled && gyro.isSupported) {
                     HudIconButton(Icons.Outlined.CenterFocusStrong, "Recenter view") { gyro.resetReference(); game.post(GameAction.Recenter) }
                 }
-                // Every item collected and packaged: offer the report right beside the bag.
-                if (hud.allPackaged && !hud.reportSubmitted && game.trainingPart?.guided != true) {
+                // Everything collected is packaged and handed over: offer the report right beside the bag.
+                if (hud.readyToReport && game.trainingPart?.guided != true) {
                     SubmitReportButton(onFinish)
                 }
-                HudIconButton(Icons.Outlined.Backpack, "Inventory, ${hud.inventory.size} items", badge = hud.awaitingPackaging.size,
+                // Overall photos of the scene, without aiming at any item.
+                HudIconButton(Icons.Outlined.Panorama, "Photograph the scene, ${hud.sceneShots} taken",
+                    modifier = Modifier.guideAnchor(anchors, "scene_photo")) { game.post(GameAction.PhotographScene) }
+                HudIconButton(Icons.Outlined.Backpack, "Inventory, ${hud.inventory.size} items",
+                    badge = hud.awaitingPackaging.size + hud.awaitingHandoff.size,
                     modifier = Modifier.guideAnchor(anchors, "inventory")) { panel = "inventory" }
                 HudIconButton(Icons.Outlined.Pause, "Pause investigation", modifier = Modifier.guideAnchor(anchors, "pause")) { panel = "pause" }
             }
@@ -278,7 +292,13 @@ fun GameScreen(game: SimulationGame, onFinish: () -> Unit, onTrainingFinish: (()
                         horizontalAlignment = if (controls.leftHanded) Alignment.Start else Alignment.End,
                         verticalArrangement = Arrangement.spacedBy(Spacing.sm),
                     ) {
-                        GloveButton(hud.glovesOn, Modifier.guideAnchor(anchors, "gloves")) { game.post(GameAction.ToggleGloves) }
+                        // Gloves off: put a pair on. Gloves on: change to a fresh pair (between items).
+                        GloveButton(hud.glovesOn, hud.glovesUsedOn, Modifier.guideAnchor(anchors, "gloves").guideAnchor(anchors, "change_gloves")) {
+                            game.post(if (hud.glovesOn) GameAction.ChangeGloves else GameAction.ToggleGloves)
+                        }
+                        if (hud.canLeaveFocused) {
+                            LeaveButton { leaving = hud.focus?.evidenceId }
+                        }
                         InteractButton(hud.interactLabel, Modifier.guideAnchor(anchors, "interact")) { game.post(GameAction.Interact) }
                     }
                 }
@@ -312,7 +332,7 @@ fun GameScreen(game: SimulationGame, onFinish: () -> Unit, onTrainingFinish: (()
                 modifier = Modifier.align(Alignment.Center).safeDrawingPadding().padding(Spacing.md).widthIn(max = 640.dp).fillMaxHeight(0.92f),
             ) {
                 when (panel) {
-                    "inventory" -> InventoryPanel(game, hud, anchors) { panel = null }
+                    "inventory" -> InventoryPanel(game, hud, anchors, onPackage = { id -> panel = null; bench = id }) { panel = null }
                     else -> PauseMenu(game, hud, controls, anchors,
                         onControls = { c -> scope.launch { container.settings.updateControls(c) } },
                         gyroSupported = gyro.isSupported,
@@ -326,7 +346,16 @@ fun GameScreen(game: SimulationGame, onFinish: () -> Unit, onTrainingFinish: (()
 
         // Training guide arrow (Parts 1-2): points at the next thing to do, in the scene or inside
         // the open menu / inventory.
-        hud.guide?.let { GuideOverlay(game, it, anchors, controls.fieldOfView, panel) }
+        if (bench == null) hud.guide?.let { GuideOverlay(game, it, anchors, controls.fieldOfView, panel) }
+
+        leaving?.let { id -> LeaveInPlaceDialog(game, id) { leaving = null } }
+
+        // Packaging bench: the item is packed by hand, over the paused scene.
+        bench?.let { id ->
+            val guide = hud.guide as? com.forensim.app.engine.GuideTarget.Package
+            PackagingBench(game, id, recommended = guide?.takeIf { it.evidenceId == id }?.tool, caseLabel = caseLabel,
+                onClose = { bench = null })
+        }
         }
 
         // The photo just taken, like a print, on the side away from the shutter.
@@ -361,7 +390,7 @@ private fun ImmersiveLandscape() {
 }
 
 @Composable
-private fun GameSurface(renderer: GameRenderer, quality: GraphicsQuality, fieldOfView: Float) {
+private fun GameSurface(renderer: GameRenderer, quality: GraphicsQuality, fieldOfView: Float, paused: Boolean = false) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var surface by remember { mutableStateOf<GLSurfaceView?>(null) }
     val renderScale by rememberUpdatedState(quality.renderScale)
@@ -395,12 +424,14 @@ private fun GameSurface(renderer: GameRenderer, quality: GraphicsQuality, fieldO
         update = { v -> v.post { v.fitBuffer() } },
         modifier = Modifier.fillMaxSize(),
     )
-    DisposableEffect(lifecycle, surface) {
+    DisposableEffect(lifecycle, surface, paused) {
         val s = surface
+        // Paused under the packaging bench: one 3D view drawing at a time.
+        if (paused) s?.onPause() else if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) s?.onResume()
         val obs = LifecycleEventObserver { _, e ->
             when (e) {
                 Lifecycle.Event.ON_PAUSE -> s?.onPause()
-                Lifecycle.Event.ON_RESUME -> s?.onResume()
+                Lifecycle.Event.ON_RESUME -> if (!paused) s?.onResume()
                 else -> Unit
             }
         }
@@ -498,15 +529,40 @@ private fun StatusPanel(mode: SimMode, hud: HudState, modifier: Modifier) {
                 },
                 style = MaterialTheme.typography.labelSmall, color = ForensimTheme.colors.onHudMuted,
             )
-            Text(
-                hud.total?.let { "Found ${hud.found}/$it · Packaged ${hud.packaged}/$it" } ?: "Found ${hud.found} · Packaged ${hud.packaged}",
-                style = MaterialTheme.typography.labelSmall, color = ForensimTheme.colors.onHudMuted,
-            )
+            StageLine(hud.stage, hud.reportSubmitted)
+            // Training processes every item, so it counts them; cases never do (no checklist, no hints).
+            hud.total?.let {
+                Text("Found ${hud.found}/$it · Packaged ${hud.packaged}/$it",
+                    style = MaterialTheme.typography.labelSmall, color = ForensimTheme.colors.onHudMuted)
+            }
             hud.tutorialStep?.let {
                 Spacer(Modifier.height(4.dp))
                 Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             }
         }
+    }
+}
+
+/** The three stages (Document scene, Process evidence, Submit report): bars plus the current one's name. */
+@Composable
+private fun StageLine(stage: CaseStage, submitted: Boolean) {
+    val fx = ForensimTheme.colors
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.padding(top = 4.dp).semantics(mergeDescendants = true) {
+            contentDescription = if (submitted) "All stages done" else "Stage ${stage.number} of ${CaseStage.COUNT}: ${stage.label}"
+        },
+    ) {
+        CaseStage.entries.forEach { s ->
+            val color = when {
+                submitted || s.number < stage.number -> fx.success
+                s == stage -> fx.hudAttention
+                else -> Color.White.copy(alpha = 0.25f)
+            }
+            Box(Modifier.padding(end = 3.dp).size(width = 14.dp, height = 4.dp).background(color, RoundedCornerShape(2.dp)))
+        }
+        Spacer(Modifier.width(4.dp))
+        Text("${stage.number}/${CaseStage.COUNT} · ${stage.label}", style = MaterialTheme.typography.labelSmall, color = fx.onHudMuted)
     }
 }
 
@@ -549,13 +605,13 @@ private fun HudIconButton(icon: ImageVector, description: String, badge: Int = 0
     }
 }
 
-/** Shown beside the bag once every item is collected and packaged: straight to the case report. */
+/** Shown beside the bag once everything collected is packaged and handed over: straight to the case report. */
 @Composable
 private fun SubmitReportButton(onClick: () -> Unit) {
     Surface(onClick = onClick, shape = RoundedCornerShape(24.dp),
         color = ForensimTheme.colors.successContainer, contentColor = ForensimTheme.colors.onSuccessContainer,
         border = BorderStroke(1.dp, ForensimTheme.colors.success),
-        modifier = Modifier.heightIn(min = Spacing.touchTarget).semantics { contentDescription = "All evidence packaged. Submit report" }) {
+        modifier = Modifier.heightIn(min = Spacing.touchTarget).semantics { contentDescription = "Evidence handed over. Submit report" }) {
         Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.AutoMirrored.Outlined.Assignment, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
@@ -564,19 +620,96 @@ private fun SubmitReportButton(onClick: () -> Unit) {
     }
 }
 
+/**
+ * Gloves off: "Put on gloves". On and fresh: "Gloves on" (tap for a fresh pair). On and already
+ * used on an item: "Change gloves", so traces don't move from one item to the next.
+ */
 @Composable
-private fun GloveButton(on: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun GloveButton(on: Boolean, usedOn: String?, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val fresh = on && usedOn == null
     Surface(onClick = onClick, shape = RoundedCornerShape(24.dp),
-        color = if (on) ForensimTheme.colors.successContainer else ForensimTheme.colors.hudScrim,
-        contentColor = if (on) ForensimTheme.colors.onSuccessContainer else ForensimTheme.colors.onHud,
-        border = BorderStroke(1.dp, if (on) ForensimTheme.colors.success else Color.White.copy(alpha = 0.3f)),
-        modifier = modifier.heightIn(min = Spacing.touchTarget).semantics { contentDescription = "Gloves"; stateDescription = if (on) "On" else "Off" }) {
+        color = if (fresh) ForensimTheme.colors.successContainer else ForensimTheme.colors.hudScrim,
+        contentColor = if (fresh) ForensimTheme.colors.onSuccessContainer else ForensimTheme.colors.onHud,
+        border = BorderStroke(1.dp, when {
+            fresh -> ForensimTheme.colors.success
+            on -> ForensimTheme.colors.hudAttention
+            else -> Color.White.copy(alpha = 0.3f)
+        }),
+        modifier = modifier.heightIn(min = Spacing.touchTarget).semantics {
+            contentDescription = if (on) "Change gloves" else "Put on gloves"
+            stateDescription = when {
+                !on -> "No gloves"
+                usedOn != null -> "Gloves used on $usedOn"
+                else -> "Fresh gloves on"
+            }
+        }) {
         Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Outlined.Shield, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
-            Text(if (on) "Gloves on" else "Put on gloves", style = MaterialTheme.typography.labelLarge)
+            Text(when {
+                !on -> "Put on gloves"
+                usedOn != null -> "Change gloves"
+                else -> "Gloves on"
+            }, style = MaterialTheme.typography.labelLarge)
         }
     }
+}
+
+/** For the item under the reticle: record it where it lies, with a note, and leave it. */
+@Composable
+private fun LeaveButton(onClick: () -> Unit) {
+    Surface(onClick = onClick, shape = RoundedCornerShape(24.dp),
+        color = ForensimTheme.colors.hudScrim, contentColor = ForensimTheme.colors.onHud,
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.3f)),
+        modifier = Modifier.heightIn(min = Spacing.touchTarget)) {
+        Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Outlined.EditNote, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Document & leave", style = MaterialTheme.typography.labelLarge, maxLines = 2)
+        }
+    }
+}
+
+/**
+ * "Document and leave": the item stays where it is, with a short note on why. Its location is
+ * recorded with the note.
+ */
+@Composable
+private fun LeaveInPlaceDialog(game: SimulationGame, evidenceId: String, onDismiss: () -> Unit) {
+    val record = remember(evidenceId) { game.recordsSnapshot().firstOrNull { it.placed.id == evidenceId } }
+    if (record == null) {
+        LaunchedEffect(Unit) { onDismiss() }
+        return
+    }
+    var note by remember(evidenceId) { mutableStateOf(com.forensim.app.engine.DEFAULT_LEAVE_NOTE) }
+    val name = (record.markerNumber?.let { "Item $it · " } ?: "") + record.placed.type.displayName
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Document and leave in place") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("$name, on the ${record.placed.locationLabel}.", style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.height(Spacing.sm))
+                Text("Leave items with no reasonable link to the incident where they are. Anything that could be linked, " +
+                    "including what might challenge your first theory, should be collected.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (!record.photographed) {
+                    Spacer(Modifier.height(Spacing.xs))
+                    Text("Photograph it first, so the record shows what you saw.", style = MaterialTheme.typography.bodySmall,
+                        color = ForensimTheme.colors.hudAttention)
+                }
+                Spacer(Modifier.height(Spacing.sm))
+                androidx.compose.material3.OutlinedTextField(
+                    value = note, onValueChange = { note = it.take(200) },
+                    label = { Text("Note") }, minLines = 2, modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { game.post(GameAction.LeaveInPlace(evidenceId, note)); onDismiss() }) { Text("Leave in place") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 @Composable
@@ -621,7 +754,7 @@ private fun ToolBar(selected: Tool, guided: Tool?, anchors: GuideAnchors, modifi
 }
 
 @Composable
-private fun InventoryPanel(game: SimulationGame, hud: HudState, anchors: GuideAnchors, onClose: () -> Unit) {
+private fun InventoryPanel(game: SimulationGame, hud: HudState, anchors: GuideAnchors, onPackage: (String) -> Unit, onClose: () -> Unit) {
     Column(Modifier.fillMaxSize().padding(Spacing.md)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Evidence & chain of custody", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
@@ -630,6 +763,7 @@ private fun InventoryPanel(game: SimulationGame, hud: HudState, anchors: GuideAn
             }
         }
         Column(Modifier.verticalScroll(rememberScrollState())) {
+            if (hud.awaitingHandoff.isNotEmpty()) HandoffCard(game, hud, anchors)
             if (hud.inventory.isEmpty()) {
                 Text("No evidence collected yet. Document an item, then collect it with a suitable technique.", style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -639,34 +773,107 @@ private fun InventoryPanel(game: SimulationGame, hud: HudState, anchors: GuideAn
                     Column(Modifier.padding(Spacing.md)) {
                         Text((e.itemNumber?.let { "Item $it · " } ?: "Unmarked · ") + e.description, style = MaterialTheme.typography.titleSmall)
                         Text("Location: ${e.location}", style = MaterialTheme.typography.bodySmall)
-                        Text("Collected by ${e.collectedBy} · ${e.collectionMethod.lowercase()}", style = MaterialTheme.typography.bodySmall)
-                        if (e.contaminated) Text("Possible contamination: collected without gloves", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        Text("Collected by ${e.collectedBy} · ${e.collectionMethod}", style = MaterialTheme.typography.bodySmall)
+                        if (e.contaminated) Text(if (e.glovesReused) "Possible contamination: gloves had handled another item" else "Possible contamination: collected without gloves",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                         if (e.packaging != null) {
                             Text("Sealed in ${e.packaging.lowercase()}", style = MaterialTheme.typography.bodySmall, color = ForensimTheme.colors.success)
+                            e.handedTo?.let { to ->
+                                val at = e.handedAt?.atZone(java.time.ZoneId.systemDefault())?.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm")) ?: ""
+                                Text("Handed to $to at $at · seal recorded ${e.sealRecorded ?: "?"}", style = MaterialTheme.typography.bodySmall)
+                            }
                         } else if (e.evidenceId in hud.awaitingPackaging) {
                             Spacer(Modifier.height(Spacing.sm))
-                            Text("Package and seal:", style = MaterialTheme.typography.labelMedium)
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                                val guide = hud.guide as? com.forensim.app.engine.GuideTarget.Package
-                                Tool.packaging.forEach { p ->
-                                    if (guide?.evidenceId == e.evidenceId && guide.tool == p) {
-                                        // Training: the right container is filled in, so it stands out.
-                                        val reveal = remember { BringIntoViewRequester() }
-                                        LaunchedEffect(Unit) { reveal.bringIntoView() }
-                                        com.forensim.app.core.designsystem.Button(onClick = { game.post(GameAction.Package(e.evidenceId, p)) },
-                                            modifier = Modifier.heightIn(min = Spacing.touchTarget).bringIntoViewRequester(reveal)
-                                                .guideAnchor(anchors, packageAnchorKey(e.evidenceId, p))) { Text("${p.label} ✓") }
-                                    } else {
-                                        OutlinedButton(onClick = { game.post(GameAction.Package(e.evidenceId, p)) }, modifier = Modifier.heightIn(min = Spacing.touchTarget)) {
-                                            Text(p.label)
-                                        }
-                                    }
+                            // Packing is done by hand on the packaging bench: container, item in, seal, tape, sign, label.
+                            val guide = hud.guide as? com.forensim.app.engine.GuideTarget.Package
+                            if (guide?.evidenceId == e.evidenceId) {
+                                // Training: the item to pack next stands out.
+                                val reveal = remember { BringIntoViewRequester() }
+                                LaunchedEffect(Unit) { reveal.bringIntoView() }
+                                com.forensim.app.core.designsystem.Button(onClick = { onPackage(e.evidenceId) },
+                                    modifier = Modifier.heightIn(min = Spacing.touchTarget).bringIntoViewRequester(reveal)
+                                        .guideAnchor(anchors, packageAnchorKey(e.evidenceId, guide.tool))) {
+                                    Icon(Icons.Outlined.Inventory2, contentDescription = null); Spacer(Modifier.width(Spacing.xs)); Text("Package it")
+                                }
+                            } else {
+                                OutlinedButton(onClick = { onPackage(e.evidenceId) }, modifier = Modifier.heightIn(min = Spacing.touchTarget)) {
+                                    Icon(Icons.Outlined.Inventory2, contentDescription = null); Spacer(Modifier.width(Spacing.xs)); Text("Package it")
                                 }
                             }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * Hand the sealed packages over: who receives them, and each seal's condition as checked now.
+ * The time is recorded when the button is pressed.
+ */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun HandoffCard(game: SimulationGame, hud: HudState, anchors: GuideAnchors) {
+    var recipient by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    val seals = remember { androidx.compose.runtime.mutableStateMapOf<String, String>() }
+    val items = hud.inventory.filter { it.evidenceId in hud.awaitingHandoff }
+    val blocked = hud.awaitingPackaging.isNotEmpty()
+    Surface(color = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Column(Modifier.padding(Spacing.md)) {
+            Text("Hand over sealed evidence", style = MaterialTheme.typography.titleSmall)
+            Text("Check each seal and record who receives the packages. The time is logged when you hand them over.",
+                style = MaterialTheme.typography.bodySmall)
+            if (blocked) {
+                Text("Package every collected item first.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+            Spacer(Modifier.height(Spacing.sm))
+            androidx.compose.material3.OutlinedTextField(
+                value = recipient, onValueChange = { recipient = it.take(80) }, singleLine = true,
+                label = { Text("Received by") }, placeholder = { Text("Name and role") },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            items.forEach { e ->
+                val check = remember(e.evidenceId, e.packaging) { game.sealCheck(e.evidenceId) }
+                Spacer(Modifier.height(Spacing.sm))
+                Text((e.itemNumber?.let { "Item $it · " } ?: "") + e.description + (e.packaging?.let { " (${it.lowercase()})" } ?: ""),
+                    style = MaterialTheme.typography.labelLarge)
+                check?.let { Text(it.description, style = MaterialTheme.typography.bodySmall) }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                    listOf(com.forensim.app.engine.SealCheck.SEAL_INTACT to "Seal intact", com.forensim.app.engine.SealCheck.SEAL_DAMAGED to "Seal damaged").forEach { (key, label) ->
+                        // The default selected fill (secondaryContainer) matches this card's background,
+                        // so a selected seal chip gets a solid primary fill, a check mark and a bold label.
+                        val selected = seals[e.evidenceId] == key
+                        val cs = MaterialTheme.colorScheme
+                        androidx.compose.material3.FilterChip(
+                            selected = selected, onClick = { seals[e.evidenceId] = key },
+                            label = { Text(label, fontWeight = if (selected) androidx.compose.ui.text.font.FontWeight.SemiBold else null) },
+                            leadingIcon = if (selected) {
+                                { Icon(Icons.Outlined.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
+                            } else null,
+                            colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = cs.primary,
+                                selectedLabelColor = cs.onPrimary,
+                                selectedLeadingIconColor = cs.onPrimary,
+                            ),
+                            border = androidx.compose.material3.FilterChipDefaults.filterChipBorder(
+                                enabled = true, selected = selected,
+                                borderColor = cs.outline, selectedBorderColor = cs.primary,
+                                borderWidth = 1.dp, selectedBorderWidth = 2.dp,
+                            ),
+                            modifier = Modifier.heightIn(min = Spacing.touchTarget),
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(Spacing.sm))
+            val ready = !blocked && recipient.isNotBlank() && items.all { seals[it.evidenceId] != null }
+            com.forensim.app.core.designsystem.Button(
+                onClick = { game.post(GameAction.Handoff(recipient, seals.toMap())); seals.clear() },
+                enabled = ready,
+                modifier = Modifier.fillMaxWidth().heightIn(min = Spacing.touchTarget).guideAnchor(anchors, "inv:handoff"),
+            ) { Text("Hand over (${items.size})") }
         }
     }
 }
@@ -754,7 +961,8 @@ private fun PauseMenu(
             when {
                 guidedPart != null -> "This part ends with the Finish part button once its goal is met. Stopping now means doing the part again."
                 hud.awaitingPackaging.isNotEmpty() -> "${hud.awaitingPackaging.size} collected item(s) are not packaged yet."
-                else -> "When you have processed the scene, finish to write your case report."
+                hud.awaitingHandoff.isNotEmpty() -> "${hud.awaitingHandoff.size} sealed item(s) still need handing over in the inventory."
+                else -> "You don't have to collect everything: document and leave what has no link to the incident, then write your report."
             },
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

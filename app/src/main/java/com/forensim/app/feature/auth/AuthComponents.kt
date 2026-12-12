@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -126,7 +127,7 @@ internal fun AuthScaffold(
 @Composable
 internal fun AuthHeader(title: String, description: String) {
     val cs = MaterialTheme.colorScheme
-    ForensimMark(AuthDimens.Logo)
+    com.forensim.app.core.designsystem.ForensimAppIcon(AuthDimens.Logo)
     Spacer(Modifier.height(AuthDimens.SectionGap))
     Text(title, style = AuthType.Heading, color = cs.onBackground, modifier = Modifier.semantics { heading() })
     Spacer(Modifier.height(AuthDimens.HeadingGap))
@@ -140,8 +141,9 @@ private fun authFieldColors() = MaterialTheme.colorScheme.let { cs ->
         focusedIndicatorColor = cs.onSurface,
         unfocusedIndicatorColor = cs.outline,
         cursorColor = cs.onSurface,
-        focusedPlaceholderColor = cs.onSurfaceVariant,
-        unfocusedPlaceholderColor = cs.onSurfaceVariant,
+        // Lighter than typed text, so an example address never reads as already filled in.
+        focusedPlaceholderColor = cs.onSurfaceVariant.copy(alpha = 0.7f),
+        unfocusedPlaceholderColor = cs.onSurfaceVariant.copy(alpha = 0.7f),
         focusedContainerColor = Color.Transparent,
         unfocusedContainerColor = Color.Transparent,
     )
@@ -164,6 +166,10 @@ internal fun AuthTextField(
     visualTransformation: VisualTransformation = VisualTransformation.None,
     trailingIcon: (@Composable () -> Unit)? = null,
     enabled: Boolean = true,
+    /** Shown in red under the field, which also turns red; null when the value is fine. */
+    error: String? = null,
+    /** Optional one-tap fix under the error, e.g. "Use juan@gmail.com". */
+    errorAction: Pair<String, () -> Unit>? = null,
 ) {
     val cs = MaterialTheme.colorScheme
     Column(modifier.fillMaxWidth()) {
@@ -176,12 +182,19 @@ internal fun AuthTextField(
             trailingIcon = trailingIcon,
             visualTransformation = visualTransformation,
             keyboardOptions = keyboardOptions, keyboardActions = keyboardActions,
+            isError = error != null,
             shape = AuthDimens.Shape, colors = authFieldColors(),
             modifier = Modifier.fillMaxWidth().heightIn(min = AuthDimens.InputHeight).semantics {
                 this.contentDescription = label
                 this.contentType = contentType
             },
         )
+        if (error != null) {
+            Spacer(Modifier.height(6.dp))
+            Text(error, style = AuthType.Requirement, color = cs.error,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            errorAction?.let { (text, onClick) -> AuthTextAction(text, Modifier.offset(x = (-Spacing.xs)), onClick) }
+        }
     }
 }
 
@@ -214,14 +227,14 @@ internal fun AuthPasswordField(
     )
 }
 
-/** The main action: a solid ink block (white on the dark theme, near-black on the light theme). */
+/** The main action: a solid block in the brand maroon, matching the app icon. */
 @Composable
 internal fun AuthPrimaryButton(text: String, enabled: Boolean, loading: Boolean, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     com.forensim.app.core.designsystem.Button(
         onClick = onClick, enabled = enabled && !loading, shape = AuthDimens.Shape,
         colors = ButtonDefaults.buttonColors(
-            containerColor = cs.onBackground, contentColor = cs.background,
+            containerColor = cs.primary, contentColor = cs.onPrimary,
             disabledContainerColor = cs.onBackground.copy(alpha = 0.12f), disabledContentColor = cs.onBackground.copy(alpha = 0.38f),
         ),
         modifier = Modifier.fillMaxWidth().heightIn(min = AuthDimens.ButtonHeight).semantics { if (loading) contentDescription = text },
@@ -369,7 +382,7 @@ internal fun AuthSwitchPrompt(prompt: String, action: String, onClick: () -> Uni
 
 /**
  * Consent sentence with Terms of Use and Privacy Policy as links (Play Store requirement), then
- * the training disclaimer. Both 12 sp, centred.
+ * the training disclaimer (Sign up only). Both 12 sp, centred.
  */
 @Composable
 internal fun LegalFooter(createAccount: Boolean, onOpen: (LegalDocument) -> Unit) {
@@ -386,7 +399,10 @@ internal fun LegalFooter(createAccount: Boolean, onOpen: (LegalDocument) -> Unit
         }
     }
     Text(text, style = AuthType.Legal, color = cs.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
-    Spacer(Modifier.height(Spacing.sm))
-    Text(stringResource(R.string.training_disclaimer), style = AuthType.Legal, color = cs.onSurfaceVariant,
-        textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+    // The disclaimer is shown where the account is created; Sign in keeps a single legal line.
+    if (createAccount) {
+        Spacer(Modifier.height(Spacing.sm))
+        Text(stringResource(R.string.training_disclaimer), style = AuthType.Legal, color = cs.onSurfaceVariant,
+            textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+    }
 }

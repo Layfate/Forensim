@@ -80,6 +80,8 @@ internal data class WorkspaceDestination(
     val compactLabel: String = label,
     /** Drawn as a raised circular button in the centre of the bottom bar (e.g. the 3D lab). */
     val prominent: Boolean = false,
+    /** The tab's own colour: its icon, pill and label take it while the tab is open. */
+    val accent: Accent? = null,
     val onClick: () -> Unit,
 )
 
@@ -117,6 +119,7 @@ internal fun WorkspaceScaffold(
                         ) {
                             destinations.forEach { destination ->
                                 val showLabel = showRailLabels || destination.selected
+                                val ac = destination.accent?.colors()
                                 NavigationRailItem(
                                     selected = destination.selected,
                                     onClick = destination.onClick,
@@ -128,9 +131,9 @@ internal fun WorkspaceScaffold(
                                         }
                                     } else null,
                                     colors = NavigationRailItemDefaults.colors(
-                                        indicatorColor = cs.primaryContainer,
-                                        selectedIconColor = cs.onPrimaryContainer,
-                                        selectedTextColor = cs.onSurface,
+                                        indicatorColor = ac?.container ?: cs.primaryContainer,
+                                        selectedIconColor = ac?.content ?: cs.onPrimaryContainer,
+                                        selectedTextColor = ac?.content ?: cs.onSurface,
                                         unselectedIconColor = cs.onSurfaceVariant,
                                         unselectedTextColor = cs.onSurfaceVariant,
                                     ),
@@ -185,10 +188,16 @@ private fun WorkspaceBottomBar(destinations: List<WorkspaceDestination>, compact
 private fun NavItem(destination: WorkspaceDestination, label: String, interactions: MutableInteractionSource) {
     val cs = MaterialTheme.colorScheme
     val reduced = LocalReducedMotion.current
+    val ac = destination.accent?.colors()
     val indicator by animateColorAsState(
-        if (destination.selected) cs.primaryContainer else Color.Transparent,
+        if (destination.selected) ac?.container ?: cs.primaryContainer else Color.Transparent,
         animationSpec = if (reduced) snap() else tween(Motion.ENTER_MS),
         label = "navIndicator",
+    )
+    val tint by animateColorAsState(
+        if (destination.selected) ac?.content ?: cs.onPrimaryContainer else cs.onSurfaceVariant,
+        animationSpec = if (reduced) snap() else tween(Motion.ENTER_MS),
+        label = "navIcon",
     )
     Column(
         Modifier.fillMaxHeight().padding(bottom = 10.dp),
@@ -199,11 +208,10 @@ private fun NavItem(destination: WorkspaceDestination, label: String, interactio
             Modifier.size(width = 56.dp, height = 32.dp).clip(CircleShape).background(indicator).indication(interactions, ripple()),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(destination.icon, contentDescription = null, modifier = Modifier.size(24.dp),
-                tint = if (destination.selected) cs.onPrimaryContainer else cs.onSurfaceVariant)
+            Icon(destination.icon, contentDescription = null, modifier = Modifier.size(24.dp), tint = tint)
         }
         Spacer(Modifier.height(4.dp))
-        NavLabel(destination, label)
+        NavLabel(destination, label, selectedColor = ac?.content ?: cs.onSurface)
     }
 }
 
@@ -351,11 +359,14 @@ fun DashboardStats(vararg stats: Pair<String, String>, colored: Boolean = true) 
         val columns = (maxWidth.value / (110f * fontScale)).toInt().coerceIn(1, columnLimit)
         Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
             stats.toList().withIndex().chunked(columns).forEach { group ->
-                Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                // Tiles in a row share the tallest tile's height, so a value that wraps to two lines
+                // (e.g. a date) doesn't leave its neighbour shorter.
+                Row(Modifier.height(androidx.compose.foundation.layout.IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
                     // Each tile gets the next card accent, so a row of numbers reads at a glance.
                     group.forEach { (i, stat) ->
-                        if (colored) AccentStatTile(stat.first, stat.second, Accent.at(i), Modifier.weight(1f))
-                        else NeutralStatTile(stat.first, stat.second, Modifier.weight(1f))
+                        val tile = Modifier.weight(1f).fillMaxHeight()
+                        if (colored) AccentStatTile(stat.first, stat.second, Accent.at(i), tile)
+                        else NeutralStatTile(stat.first, stat.second, tile)
                     }
                     repeat(columns - group.size) { Spacer(Modifier.weight(1f)) }
                 }

@@ -114,4 +114,50 @@ class RandomPlacementTest {
         assertTrue("knife only in ${spots.size} half-metre cells", spots.size >= 20)
         assertTrue("knife only at ${angles.size} angles", angles.size >= 8)
     }
+
+    @Test
+    fun onlyNewLayoutsPlaceCluesInContext() {
+        for (location in CaseLocations.all) {
+            val since = location.contextSince!!
+            assertTrue(location.id, location.templateFor(location.version).contextPlacement)
+            // Cases made before keep generating exactly as they did.
+            for (v in 1 until since) assertFalse("${location.id} v$v", location.templateFor(v).contextPlacement)
+        }
+        assertFalse(com.forensim.app.engine.scene.Training.template(TrainingPart.BASICS).contextPlacement)
+    }
+
+    @Test
+    fun forcedEntryTracesLandByTheDoorAndDrugsOnASurface() {
+        val manifest = listOf(
+            com.forensim.app.core.model.ManifestItem("ev_1", "crowbar"),
+            com.forensim.app.core.model.ManifestItem("ev_2", "broken_glass"),
+            com.forensim.app.core.model.ManifestItem("ev_3", "drug_packet"),
+            com.forensim.app.core.model.ManifestItem("ev_4", "syringe"),
+        )
+        var nearDoor = 0; var entry = 0; var onTop = 0; var drugs = 0
+        for (location in CaseLocations.all) {
+            val t = location.templateFor(location.version)
+            val door = when (t.door.wall) {
+                "south" -> t.door.offset to t.room.depth
+                "north" -> t.door.offset to 0f
+                "west" -> 0f to t.door.offset
+                else -> t.room.width to t.door.offset
+            }
+            repeat(15) { seed ->
+                val layout = SceneGenerator.generate(t, manifest, 500 + seed)
+                for (e in layout.evidence) {
+                    val c = e.bounds.center
+                    when (e.type.key) {
+                        "crowbar", "broken_glass" -> {
+                            entry++
+                            if (kotlin.math.hypot(c.x - door.first, c.z - door.second) <= 3.3f) nearDoor++
+                        }
+                        "syringe" -> { drugs++; if (e.bounds.min.y > 0.05f) onTop++ }
+                    }
+                }
+            }
+        }
+        assertTrue("entry traces by the door: $nearDoor of $entry", nearDoor >= entry * 0.9)
+        assertTrue("syringes on a surface: $onTop of $drugs", onTop >= drugs * 0.7)
+    }
 }

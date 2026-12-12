@@ -259,7 +259,7 @@ class AuthRepository(
         val session = client.session.value ?: throw ApiException(401, "Not signed in")
         val roleRaw = client.rpcRaw("my_role")
         val role = Role.from((roleRaw as? JsonPrimitive)?.contentOrNull)
-            ?: throw ApiException(403, "This account is archived (inactive). Contact your administrator to restore it.")
+            ?: throw ApiException(403, "This account is inactive, so it can't sign in. Contact your administrator to activate it again.")
         val profile = client.select("profiles?id=eq.${session.userId}&select=*", ListSerializer(Profile.serializer())).firstOrNull()
         val account = UserAccount(session.userId, session.email, profile?.fullName?.ifBlank { null } ?: session.email.substringBefore('@'), role)
         cache.write("account_${account.id}", AccountCache.serializer(), AccountCache.from(account))
@@ -472,9 +472,9 @@ class LearningRepository(private val client: SupabaseClient, private val cache: 
         client.select("classes?select=*&order=created_at", ListSerializer(CourseClass.serializer()))
             .also { cache.write("classes", ListSerializer(CourseClass.serializer()), it) }
 
-    /** Joins with a class code. Returns "active", or "pending" when the professor must approve. */
-    suspend fun joinClass(code: String): String =
-        client.rpc("join_class", buildJsonObject { put("p_code", code) }, Enrollment.serializer()).status
+    /** Joins with a class code. The enrollment's status is "active", or "pending" when the professor must approve. */
+    suspend fun joinClass(code: String): Enrollment =
+        client.rpc("join_class", buildJsonObject { put("p_code", code) }, Enrollment.serializer())
 
     suspend fun peekSubjectClasses() = cache.read("subject_classes", ListSerializer(SubjectClass.serializer()))
 
@@ -577,9 +577,32 @@ class SimulationRepository(private val client: SupabaseClient, private val cache
     suspend fun myAttempts(): List<SimulationAttempt> {
         val uid = client.session.value?.userId ?: return emptyList()
         // Listed columns: the saved checkpoint (an event log) is only needed when resuming.
-        val columns = "id,scenario_id,scenario_version,student_id,mode,seed,manifest,status,started_at,submitted_at,score,max_score,feedback,feedback_released,case_session_id"
+        // Detailed feedback isn't readable from the table: it comes from attemptFeedback() after a server check.
+        val columns = "id,scenario_id,scenario_version,student_id,mode,seed,manifest,status,started_at,submitted_at,score,max_score,feedback_released,case_session_id"
         return client.select("simulation_attempts?select=$columns&student_id=eq.$uid&order=started_at.desc&limit=30", ListSerializer(SimulationAttempt.serializer()))
             .also { cache.write("sim_attempts", ListSerializer(SimulationAttempt.serializer()), it) }
+    }
+
+    /**
+     * A scored run's summary, with the detailed feedback only when the server allows it (released,
+     * not graded, or the caller reviews the class).
+     */
+    suspend fun attemptFeedback(attemptId: String): com.forensim.app.core.model.SimFeedbackSummary = try {
+        client.rpc("get_simulation_feedback", buildJsonObject { put("p_attempt_id", attemptId) },
+            com.forensim.app.core.model.SimFeedbackSummary.serializer())
+    } catch (e: ApiException) {
+        // A server without the grade-security update (no get_simulation_feedback yet): read the row
+        // the old way and still hold back unreleased graded feedback. Once the update is applied
+        // this path never runs (the RPC exists and the feedback column is no longer readable).
+        if (!e.isMissingFunction) throw e
+        val a = client.select("simulation_attempts?select=*&id=eq.$attemptId", ListSerializer(SimulationAttempt.serializer())).firstOrNull()
+            ?: throw ApiException(404, "Attempt not found")
+        val released = a.feedbackReleased || a.mode != "assessment"
+        com.forensim.app.core.model.SimFeedbackSummary(
+            attemptId = a.id, status = a.status, mode = a.mode, score = a.score, maxScore = a.maxScore,
+            passed = a.feedback?.passed, feedbackReleased = released,
+            feedback = if (released && a.status == "scored") a.feedback else null,
+        )
     }
 
     private val myCaseList = ListSerializer(com.forensim.app.core.model.MyCase.serializer())
@@ -878,8 +901,14 @@ class StaffRepository(private val client: SupabaseClient) {
     suspend fun quizAttempts(): List<QuizAttempt> =
         client.select("quiz_attempts?select=*&order=started_at.desc&limit=500", ListSerializer(QuizAttempt.serializer()))
 
-    suspend fun simulationAttempts(): List<SimulationAttempt> =
+    /** Case runs this professor may review (their classes' cases only), with feedback. */
+    suspend fun simulationAttempts(): List<SimulationAttempt> = try {
+        client.rpc("review_simulation_attempts", buildJsonObject { put("p_limit", 200) }, ListSerializer(SimulationAttempt.serializer()))
+    } catch (e: ApiException) {
+        // A server without the grade-security update: the old table read (its row policies apply).
+        if (!e.isMissingFunction) throw e
         client.select("simulation_attempts?select=*&order=started_at.desc&limit=200", ListSerializer(SimulationAttempt.serializer()))
+    }
 
     suspend fun setModulePublished(moduleId: String, published: Boolean) {
         client.rpcRaw("set_module_published", buildJsonObject { put("p_module_id", moduleId); put("p_published", published) })
@@ -1042,6 +1071,10 @@ class StaffRepository(private val client: SupabaseClient) {
     suspend fun adminUsers(): List<AdminUser> =
         client.rpc("admin_list_users", JsonObject(emptyMap()), ListSerializer(AdminUser.serializer()))
 
+    /** Accounts whose status changed in the last 24 hours, with their change count and lock. */
+    suspend fun adminStatusLocks(): List<com.forensim.app.core.model.StatusLock> =
+        client.rpc("admin_status_locks", JsonObject(emptyMap()), ListSerializer(com.forensim.app.core.model.StatusLock.serializer()))
+
     suspend fun adminSetRole(userId: String, role: Role, status: String) {
         client.rpcRaw("admin_set_role", buildJsonObject {
             put("p_user_id", userId); put("p_role", role.name.lowercase()); put("p_status", status)
@@ -1065,6 +1098,22 @@ class StaffRepository(private val client: SupabaseClient) {
 
     suspend fun auditLog(): List<AuditEntry> =
         client.select("audit_logs?select=*&order=created_at.desc&limit=200", ListSerializer(AuditEntry.serializer()))
+
+    /**
+     * The whole audit log since [since] (everything when null), newest first, for the Excel
+     * download. Read in pages of 1,000 (the server's row limit), up to [max] entries.
+     */
+    suspend fun auditLogSince(since: java.time.Instant?, max: Int = 50_000): List<AuditEntry> {
+        val out = mutableListOf<AuditEntry>()
+        val filter = since?.let { "&created_at=gte.${it.truncatedTo(java.time.temporal.ChronoUnit.SECONDS)}" }.orEmpty()
+        while (out.size < max) {
+            val page = client.select("audit_logs?select=*&order=created_at.desc,id.desc$filter&limit=$AUDIT_PAGE&offset=${out.size}",
+                ListSerializer(AuditEntry.serializer()))
+            out += page
+            if (page.size < AUDIT_PAGE) break
+        }
+        return out.take(max)
+    }
 
     suspend fun settings(): List<SystemSetting> =
         client.select("system_settings?select=key,value", ListSerializer(SystemSetting.serializer()))
@@ -1120,3 +1169,6 @@ data class QuizDraftQuestion(
 data class QuestionMix(val choice: Int, val trueFalse: Int, val fillBlank: Int) {
     val total: Int get() = choice + trueFalse + fillBlank
 }
+
+/** Rows per request when reading the full audit log (PostgREST returns at most 1,000). */
+private const val AUDIT_PAGE = 1000

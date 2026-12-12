@@ -14,7 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Flag
-import androidx.compose.material.icons.outlined.IosShare
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Insights
 import androidx.compose.material.icons.outlined.Settings
@@ -71,6 +71,10 @@ internal fun ProfessorProfileHub(
     var confirmLogout by rememberSaveable { mutableStateOf(false) }
     val data = (vm.state as? Load.Ready)?.data
     val context = androidx.compose.ui.platform.LocalContext.current
+    val downloadReport = com.forensim.app.core.export.rememberExcelDownload("Class report downloaded.",
+        onResult = { android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_LONG).show() }) {
+        classReportWorkbook(data ?: error("Your classes are still loading."))
+    }
 
     ScreenScaffold(title = stringResource(R.string.title_profile)) { padding ->
         WorkspaceList(Modifier.padding(padding)) {
@@ -91,8 +95,11 @@ internal fun ProfessorProfileHub(
                     ListDivider()
                     ListRow(stringResource(R.string.ai_assistant), icon = Icons.Outlined.AutoAwesome, onClick = openAssistant)
                     ListDivider()
-                    ListRow("Export class report (CSV)", icon = Icons.Outlined.IosShare,
-                        onClick = { data?.let { exportClassReport(context, it) } })
+                    ListRow("Download class report (Excel)", icon = Icons.Outlined.Download,
+                        onClick = {
+                            if (data == null) android.widget.Toast.makeText(context, "Your classes are still loading. Try again in a moment.", android.widget.Toast.LENGTH_SHORT).show()
+                            else downloadReport("ForenSim class report ${java.time.LocalDate.now()}")
+                        })
                     ListDivider()
                     ListRow(stringResource(R.string.reported_content), icon = Icons.Outlined.Flag, onClick = openReports)
                     ListDivider()

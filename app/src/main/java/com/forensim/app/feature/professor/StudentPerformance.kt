@@ -40,7 +40,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -162,53 +161,56 @@ private fun dateOnly(iso: String?) = when_(iso, "MMM d, yyyy")
 
 private fun caseLabel(a: SimulationAttempt) = if (a.mode == "assessment") "Graded case" else "Practice case"
 
-// ----------------------------------------------------------------------------- CSV
+// ----------------------------------------------------------------------------- Excel
 
-private fun cell(v: Any?): String {
-    val s = v?.toString() ?: ""
-    return if (s.any { it == ',' || it == '"' || it == '\n' }) "\"" + s.replace("\"", "\"\"") + "\"" else s
-}
-private fun num(d: Double?) = d?.let { if (it % 1.0 == 0.0) it.toLong().toString() else "%.2f".format(java.util.Locale.US, it) } ?: ""
 private fun percent(score: Double?, max: Double?) =
-    if (score != null && max != null && max > 0) "%.1f%%".format(java.util.Locale.US, score / max * 100) else ""
+    if (score != null && max != null && max > 0) com.forensim.app.core.export.XlsxPercent(score / max) else null
+private fun time(iso: String?) = iso?.let { runCatching { java.time.OffsetDateTime.parse(it).atZoneSameInstant(ZoneId.systemDefault()) }.getOrNull() }
 
 /**
- * One student's record as a CSV (opens in Excel / Google Sheets): a short summary at the top, then
- * one row per graded quiz, practice quiz, lesson and 3D case.
+ * One student's record as an Excel workbook: a profile summary at the top, then one row per graded
+ * quiz, practice quiz, lesson and 3D case, with real numbers, percentages and dates.
  */
-internal fun studentCsv(r: StudentReportCard, exportedAt: Instant = Instant.now()): String = buildString {
-    fun row(vararg v: Any?) = appendLine(v.joinToString(",") { cell(it) })
-    row("Student", r.name)
-    r.studentNumber?.let { row("Student ID", it) }
-    r.email?.let { row("Email", it) }
-    row("Class", r.classLabel)
-    dateOnly(r.joinedAt)?.let { row("Joined", it) }
-    row("Lessons completed", "${r.lessonsDone}/${r.lessons.size}")
-    row("Graded quizzes taken", "${r.gradedTaken.size}/${r.graded.size}")
-    row("Graded quiz average", r.gradedAverage.replace("-", ""))
-    row("Practice quiz average", r.practiceAverage.replace("-", ""))
-    row("3D case average (all classes)", r.caseAverage.replace("-", ""))
-    row("Exported", exportedAt.atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("MMM d, yyyy h:mm a")))
-    appendLine()
-    row("Category", "Item", "Status", "Score", "Max score", "Percent", "Attempts", "Date")
-    r.graded.forEach { q ->
-        row("Graded quiz", q.quiz.title, q.status.label, num(q.score), num(q.maxScore), percent(q.score, q.maxScore), q.attempts, dateTime(q.submittedAt) ?: "")
+internal fun studentWorkbook(r: StudentReportCard, exportedAt: Instant = Instant.now()) =
+    com.forensim.app.core.export.XlsxWorkbook("${r.name} - performance").apply {
+        sheet("Performance") {
+            title("${r.name} - performance")
+            note("${r.classLabel} · exported ${exportedAt.atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("MMM d, yyyy h:mm a"))}")
+            blank()
+            field("Student", r.name)
+            r.studentNumber?.let { field("Student ID", it) }
+            r.email?.let { field("E-mail", it) }
+            field("Class", r.classLabel)
+            time(r.joinedAt)?.let { field("Joined", it.toLocalDate()) }
+            field("Lessons completed", "${r.lessonsDone}/${r.lessons.size}")
+            field("Graded quizzes taken", "${r.gradedTaken.size}/${r.graded.size}")
+            field("Graded quiz average", r.gradedAverage.replace("-", "").ifBlank { "-" })
+            field("Practice quiz average", r.practiceAverage.replace("-", "").ifBlank { "-" })
+            field("3D case average (all classes)", r.caseAverage.replace("-", "").ifBlank { "-" })
+            blank()
+            val rows = buildList {
+                r.graded.forEach { q ->
+                    add(listOf("Graded quiz", q.quiz.title, q.status.label, q.score, q.maxScore, percent(q.score, q.maxScore), q.attempts, time(q.submittedAt)))
+                }
+                r.practice.forEach { q ->
+                    add(listOf("Practice quiz", q.quiz.title, if (q.attempts > 1) "Best of ${q.attempts}" else q.status.label,
+                        q.score, q.maxScore, percent(q.score, q.maxScore), q.attempts, time(q.submittedAt)))
+                }
+                r.lessons.forEach { l ->
+                    add(listOf("Lesson", "${l.lesson.position}. ${l.lesson.title}", if (l.completedAt != null) "Completed" else "Not completed",
+                        null, null, null, null, time(l.completedAt)))
+                }
+                r.cases.forEach { a ->
+                    add(listOf("3D case", caseLabel(a), "Scored", a.score, a.maxScore, percent(a.score, a.maxScore), null, time(a.submittedAt)))
+                }
+            }
+            table(listOf("Category", "Item", "Status", "Score", "Max score", "Percent", "Attempts", "Date"), rows)
+        }
     }
-    r.practice.forEach { q ->
-        row("Practice quiz", q.quiz.title, if (q.attempts > 1) "Best of ${q.attempts}" else q.status.label,
-            num(q.score), num(q.maxScore), percent(q.score, q.maxScore), q.attempts, dateTime(q.submittedAt) ?: "")
-    }
-    r.lessons.forEach { l ->
-        row("Lesson", "${l.lesson.position}. ${l.lesson.title}", if (l.completedAt != null) "Completed" else "Not completed", "", "", "", "", dateTime(l.completedAt) ?: "")
-    }
-    r.cases.forEach { a ->
-        row("3D case", caseLabel(a), "Scored", num(a.score), num(a.maxScore), percent(a.score, a.maxScore), "", dateTime(a.submittedAt) ?: "")
-    }
-}
 
 // ----------------------------------------------------------------------------- screen
 
-/** A student's performance in one class, opened from the class roster. Download saves it as CSV. */
+/** A student's performance in one class, opened from the class roster. Download saves it as an Excel workbook. */
 @Composable
 internal fun StudentPerformanceScreen(
     vm: ProfessorViewModel,
@@ -221,29 +223,17 @@ internal fun StudentPerformanceScreen(
     val k = data?.classById(classId)
     var filter by androidx.compose.runtime.saveable.rememberSaveable(studentId) { androidx.compose.runtime.mutableStateOf(ResultFilter.ALL) }
     val card = remember(data, classId, studentId) { if (data != null && k != null) studentReportCard(data, k, studentId) else null }
-    val context = LocalContext.current
     LaunchedEffect(vm.message) { if (vm.message != null) { kotlinx.coroutines.delay(3000); vm.message = null } }
-    val save = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/csv"),
-    ) { uri ->
-        if (uri == null || card == null) return@rememberLauncherForActivityResult
-        vm.message = runCatching {
-            context.contentResolver.openOutputStream(uri)?.use { out ->
-                // Byte-order mark so Excel reads accented names correctly.
-                out.write(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()))
-                out.write(studentCsv(card).toByteArray(Charsets.UTF_8))
-            } ?: error("no stream")
-            "Performance downloaded."
-        }.getOrElse { "Couldn't save the file. Try again." }
+    val download = com.forensim.app.core.export.rememberExcelDownload("Performance downloaded.", onResult = { vm.message = it }) {
+        studentWorkbook(card ?: error("This student is no longer in this class."))
     }
     ScreenScaffold(
         title = card?.name ?: "Student",
         onBack = onBack,
         actions = {
-            if (card != null) IconButton(onClick = {
-                val safe = "${card.name} - ${card.classLabel}".replace(Regex("[\\\\/:*?\"<>|]"), " ").trim()
-                save.launch("$safe - performance.csv")
-            }) { Icon(Icons.Outlined.Download, contentDescription = "Download performance as CSV") }
+            if (card != null) IconButton(onClick = { download("${card.name} - ${card.classLabel} - performance") }) {
+                Icon(Icons.Outlined.Download, contentDescription = "Download performance as Excel")
+            }
         },
     ) { inner ->
         LoadContent(vm.state, vm::load, Modifier.padding(inner)) { _, _ ->

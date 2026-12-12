@@ -46,7 +46,7 @@ everyone inspect evidence up close, including in augmented reality through the p
 - **Subject classes:** join with a class code from your professor; lessons, PDF modules and key terms unlock as your professor opens them.
 - **Quizzes:** graded quizzes (timed, server-graded) and practice quizzes with instant feedback.
 - **Every day:** a term, a quiz and a piece of evidence of the day, with a streak that follows your account.
-- **3D crime scenes:** walk the scene, sign the entry log, document, collect and package each item with the right tool, then report your conclusion. Unfinished cases resume where you left off.
+- **3D crime scenes:** start after first responders have secured the scene, sign the entry log, photograph the scene as found, then decide what to collect and package (changing gloves between samples) and what to document and leave in place. Hand sealed evidence over, then report your conclusion, how each item supports or contradicts it, and what still needs confirmation, or say the evidence is insufficient. Unfinished cases resume where you left off.
 - **AI tutor:** answers grounded in your own lessons; paused during graded work.
 - **Report and block:** report a chat message, a classmate or an AI answer, and block someone so their messages are hidden.
 
@@ -130,6 +130,7 @@ art/           Blender sources and scripts for the 3D models
 
 - Row-level security on every table; roles are server-side and audited.
 - Answer keys and scoring rubrics live in a schema the API never exposes; the server does all grading.
+- Professors see results only for their own classes; suspended accounts are refused on every request; detailed case feedback is released by the server only after a permission check.
 - The camera is used only on the phone for AR; nothing is recorded or uploaded.
 - Only the Supabase publishable key ships in the app; secrets stay in Supabase.
 - Users can delete their account in the app (Profile > Settings > Account) or [on the web](https://layfate.github.io/Forensim/legal/delete-account.html).

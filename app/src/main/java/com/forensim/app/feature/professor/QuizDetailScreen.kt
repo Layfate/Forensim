@@ -245,56 +245,49 @@ internal fun ProfessorQuizDetail(vm: ProfessorViewModel, quizId: String, onBack:
 }
 
 /**
- * Saves the quiz's score list as a CSV file (opens in Excel / Google Sheets): every student in the
- * class, alphabetically, with score, percent, attempts and when they submitted. Students who
- * haven't submitted are included as "Not submitted" so the list is complete.
+ * Saves the quiz's score list as an Excel workbook: every student in the class, alphabetically,
+ * with score, percent, attempts and when they submitted, plus a summary (average, highest, lowest).
+ * Students who haven't submitted are included as "Not submitted" so the list is complete.
  */
 @Composable
 private fun DownloadScoresButton(
     vm: ProfessorViewModel, quizTitle: String, latest: List<QuizAttempt>, byStudent: Map<String, List<QuizAttempt>>,
     waiting: List<String>, name: (String) -> String,
 ) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val csv = androidx.compose.runtime.remember(latest, waiting) { scoresCsv(latest, byStudent, waiting, name) }
-    val save = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/csv"),
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        vm.message = runCatching {
-            context.contentResolver.openOutputStream(uri)?.use { out ->
-                // Byte-order mark so Excel reads accented names correctly.
-                out.write(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()))
-                out.write(csv.toByteArray(Charsets.UTF_8))
-            } ?: error("no stream")
-            "Scores downloaded."
-        }.getOrElse { "Couldn't save the file. Try again." }
+    val download = com.forensim.app.core.export.rememberExcelDownload("Scores downloaded.", onResult = { vm.message = it }) {
+        scoresWorkbook(quizTitle, latest, byStudent, waiting, name)
     }
-    com.forensim.app.core.designsystem.TextButton(onClick = {
-        val safe = quizTitle.replace(Regex("[\\/:*?\"<>|]"), " ").trim().ifEmpty { "Quiz" }
-        save.launch("$safe - scores.csv")
-    }) {
+    com.forensim.app.core.designsystem.TextButton(onClick = { download("${quizTitle.ifBlank { "Quiz" }} - scores") }) {
         Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(18.dp))
         Spacer(Modifier.padding(start = Spacing.xs))
-        Text("Download")
+        Text("Download Excel")
     }
 }
 
-private fun scoresCsv(latest: List<QuizAttempt>, byStudent: Map<String, List<QuizAttempt>>, waiting: List<String>, name: (String) -> String): String {
-    fun cell(v: Any?): String {
-        val s = v?.toString() ?: ""
-        return if (s.any { it == ',' || it == '"' || it == '\n' }) "\"" + s.replace("\"", "\"\"") + "\"" else s
-    }
-    fun num(d: Double?) = d?.let { if (it % 1.0 == 0.0) it.toLong().toString() else "%.2f".format(java.util.Locale.US, it) } ?: ""
+internal fun scoresWorkbook(
+    quizTitle: String, latest: List<QuizAttempt>, byStudent: Map<String, List<QuizAttempt>>, waiting: List<String>, name: (String) -> String,
+    now: java.time.ZonedDateTime = java.time.ZonedDateTime.now(),
+) = com.forensim.app.core.export.XlsxWorkbook("$quizTitle scores").apply {
+    fun pct(a: QuizAttempt) = if (a.score != null && (a.maxScore ?: 0.0) > 0) a.score / a.maxScore!! else null
+    fun time(iso: String?) = iso?.let { runCatching { OffsetDateTime.parse(it).atZoneSameInstant(ZoneId.systemDefault()) }.getOrNull() }
     val rows = latest.map { a ->
-        val pct = if (a.score != null && (a.maxScore ?: 0.0) > 0) "%.1f%%".format(java.util.Locale.US, a.score / a.maxScore!! * 100) else ""
-        listOf(name(a.studentId), if (a.late) "Late" else "Submitted", num(a.score), num(a.maxScore), pct,
-            a.submittedAt?.let(::submittedLabel) ?: "", a.leftAppCount.toString())
-    } + waiting.map { listOf(name(it), "Not submitted", "", "", "", "", "") }
-    return buildString {
-        appendLine("No.,Student,Status,Score,Max score,Percent,Submitted,Times left the app")
-        rows.sortedBy { (it[0] as String).lowercase() }.forEachIndexed { i, r ->
-            appendLine((listOf(i + 1) + r).joinToString(",") { cell(it) })
-        }
+        listOf(name(a.studentId), if (a.late) "Submitted late" else "Submitted", a.score, a.maxScore,
+            pct(a)?.let { com.forensim.app.core.export.XlsxPercent(it) }, byStudent[a.studentId]?.size ?: 1,
+            time(a.submittedAt), a.leftAppCount)
+    } + waiting.map { listOf(name(it), "Not submitted", null, null, null, 0, null, null) }
+    val percents = latest.mapNotNull(::pct)
+    sheet("Scores") {
+        title(quizTitle.ifBlank { "Quiz" } + " - scores")
+        note("Exported ${now.format(DateTimeFormatter.ofPattern("MMM d, yyyy h:mm a"))}")
+        field("Submitted", "${latest.size} of ${latest.size + waiting.size} students")
+        field("Average", percents.takeIf { it.isNotEmpty() }?.let { com.forensim.app.core.export.XlsxPercent(it.average()) } ?: "-")
+        field("Highest", percents.maxOrNull()?.let { com.forensim.app.core.export.XlsxPercent(it) } ?: "-")
+        field("Lowest", percents.minOrNull()?.let { com.forensim.app.core.export.XlsxPercent(it) } ?: "-")
+        blank()
+        table(
+            listOf("No.", "Student", "Status", "Score", "Max score", "Percent", "Attempts", "Submitted", "Times left the app"),
+            rows.sortedBy { (it[0] as String).lowercase() }.mapIndexed { i, r -> listOf(i + 1) + r },
+        )
     }
 }
 

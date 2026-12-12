@@ -88,22 +88,34 @@ internal data class ReportCheck(val text: String, val level: CheckLevel, val fix
  */
 internal fun reportChecks(
     items: List<ReportItem>, logSigned: Boolean, mode: SimMode, found: Int, total: Int?,
-    needsConclusion: Boolean, isCase: Boolean, supportingEvidence: Int,
+    needsConclusion: Boolean, isCase: Boolean,
+    /** Items the conclusion says something about (supports, contradicts or uncertain). */
+    classified: Int,
+    openQuestions: String = "",
+    /** Overall photos of the scene; null when not tracked. */
+    sceneShots: Int? = null,
 ): List<ReportCheck> {
     val out = mutableListOf<ReportCheck>()
     if (!logSigned) out += ReportCheck("Sign the scene entry log by the door.", CheckLevel.FIX, fixInScene = true)
+    if (sceneShots == 0) out += ReportCheck("You haven't taken any overall photos of the scene.", CheckLevel.NOTE, fixInScene = true)
     if (mode != SimMode.ASSESSMENT && total != null && found < total) {
         out += ReportCheck("You've found $found of $total items. Search the room for the rest.", CheckLevel.FIX, fixInScene = true)
     }
     items.filter { it.collected && it.packaging == null }.forEach {
         out += ReportCheck("${it.name} isn't packaged. Seal it from the inventory.", CheckLevel.FIX, fixInScene = true)
     }
-    items.filter { !it.collected && it.marked }.forEach {
-        out += ReportCheck("${it.name} is marked but still in the scene.", CheckLevel.FIX, fixInScene = true)
+    items.filter { it.packaging != null && it.handedTo == null }.forEach {
+        out += ReportCheck("${it.name} is sealed but not handed over. Hand it over from the inventory.", CheckLevel.FIX, fixInScene = true)
+    }
+    items.filter { !it.collected && it.marked && !it.leftInPlace }.forEach {
+        out += ReportCheck("${it.name} is marked but still in the scene. Collect it, or leave it in place with a note.", CheckLevel.FIX, fixInScene = true)
     }
     if (isCase && needsConclusion) out += ReportCheck("Choose what happened in Your conclusion above.", CheckLevel.FIX)
-    if (isCase && !needsConclusion && supportingEvidence == 0 && items.any { it.collected }) {
-        out += ReportCheck("You haven't ticked any evidence that supports your conclusion.", CheckLevel.NOTE)
+    if (isCase && !needsConclusion && classified == 0 && items.isNotEmpty()) {
+        out += ReportCheck("You haven't said how any item relates to your conclusion.", CheckLevel.NOTE)
+    }
+    if (isCase && !needsConclusion && openQuestions.isBlank()) {
+        out += ReportCheck("Say what still needs confirmation before your conclusion is final.", CheckLevel.NOTE)
     }
     items.filter { it.collected && !it.documented }.forEach {
         val missing = listOfNotNull(
@@ -114,7 +126,8 @@ internal fun reportChecks(
         out += ReportCheck("${it.name} was collected before it was fully documented (no $missing).", CheckLevel.NOTE)
     }
     if (mode != SimMode.ASSESSMENT) items.filter { it.contaminated }.forEach {
-        out += ReportCheck("${it.name} was collected without gloves.", CheckLevel.NOTE)
+        out += ReportCheck(if (it.glovesReused) "${it.name} was collected with gloves that had handled another item."
+            else "${it.name} was collected without gloves.", CheckLevel.NOTE)
     }
     return out
 }
@@ -232,25 +245,33 @@ internal fun ReportItemCard(
         Spacer(Modifier.height(Spacing.sm))
         if (item.collected) {
             Text(
-                "${item.collectionMethod} by $investigator" + (item.collectedAt?.let { ", ${it.local().format(clockSeconds)}" } ?: ""),
+                "Collected by $investigator" + (item.collectedAt?.let { ", ${it.local().format(clockSeconds)}" } ?: "") + " · ${item.collectionMethod}",
                 style = MaterialTheme.typography.bodySmall, color = cs.onSurface,
             )
             Text(
                 item.packaging?.let { "Sealed in ${it.lowercase()}" + (item.sealedAt?.let { t -> ", ${t.local().format(clockSeconds)}" } ?: "") } ?: "Not packaged",
                 style = MaterialTheme.typography.bodySmall, color = if (item.packaging != null) fx.success else cs.error,
             )
+            if (item.packaging != null) {
+                Text(item.handedTo?.let { "Handed over to ${it.ifBlank { "custodian" }}" } ?: "Not handed over yet",
+                    style = MaterialTheme.typography.bodySmall, color = if (item.handedTo != null) cs.onSurface else cs.error)
+            }
+        } else if (item.leftInPlace) {
+            Text("Documented and left in place", style = MaterialTheme.typography.bodySmall, color = cs.onSurface)
+            item.note?.let { Text("Note: $it", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant) }
         } else {
             Text("Documented, still in the scene", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
         }
         if (showContamination && item.contaminated) {
-            Text("Collected without gloves", style = MaterialTheme.typography.bodySmall, color = cs.error)
+            Text(if (item.glovesReused) "Collected with gloves used on another item" else "Collected without gloves",
+                style = MaterialTheme.typography.bodySmall, color = cs.error)
         }
     }
 }
 
 /** One photo from the photo log, with its caption under it. */
 @Composable
-private fun PhotoThumb(caption: String, bytes: ByteArray, modifier: Modifier) {
+internal fun PhotoThumb(caption: String, bytes: ByteArray, modifier: Modifier) {
     val bitmap = androidx.compose.runtime.remember(bytes) {
         runCatching { android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
     }
