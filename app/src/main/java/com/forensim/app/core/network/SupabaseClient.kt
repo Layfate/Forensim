@@ -482,9 +482,13 @@ class SupabaseClient(
         send(req, authed = true)
     }
 
-    private fun parseError(code: Int, text: String): ApiException {
+    private fun parseError(httpCode: Int, text: String): ApiException {
         val obj = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull()
         fun field(name: String) = obj?.get(name)?.let { runCatching { it.jsonPrimitive.contentOrNull }.getOrNull() }
+        // PostgREST answers our own "not found" errors (raise ... errcode 'P0002': unknown case or class
+        // code, missing attempt) with HTTP 500. They are answers, not server faults: read them as 404 so
+        // they show their real reason instead of "server problem" / "you're offline".
+        val code = if (httpCode >= 500 && field("code") == "P0002") 404 else httpCode
         val message = field("message") ?: field("error_description") ?: field("msg") ?: field("error")
             ?: "Request failed ($code)"
         val friendly = when {

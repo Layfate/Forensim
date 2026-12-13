@@ -207,7 +207,7 @@ fun LoadingState(modifier: Modifier = Modifier, label: String = "Loading") {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Spacing.md)) {
             Box(contentAlignment = Alignment.Center) {
                 GlowDisc(ForensimTheme.colors.glow, 150.dp)
-                ForensimLottie(ForensimAnimations.SCAN, loop = true, size = 104.dp)
+                ScanLoader(size = 96.dp)
             }
             Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
@@ -216,15 +216,23 @@ fun LoadingState(modifier: Modifier = Modifier, label: String = "Loading") {
 }
 
 @Composable
-fun ErrorState(message: String, onRetry: (() -> Unit)?, modifier: Modifier = Modifier) {
-    val offline = message.contains("offline", ignoreCase = true)
+fun ErrorState(
+    message: String,
+    onRetry: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+    /** A specific heading (e.g. "Invalid case code"); null picks "You're offline" / "Something went wrong". */
+    title: String? = null,
+    actionLabel: String = "Try again",
+    icon: ImageVector? = null,
+) {
+    val offline = title == null && message.contains("offline", ignoreCase = true)
     // "You're offline" pages try again by themselves once the connection is back.
     if (offline && onRetry != null) OnReconnect(rememberIsOnline(), onRetry)
     EmptyState(
-        icon = if (offline) Icons.Outlined.CloudOff else Icons.Outlined.ErrorOutline,
-        title = if (offline) "You're offline" else "Something went wrong",
+        icon = icon ?: if (offline) Icons.Outlined.CloudOff else Icons.Outlined.ErrorOutline,
+        title = title ?: if (offline) "You're offline" else "Something went wrong",
         body = message,
-        actionLabel = onRetry?.let { "Try again" },
+        actionLabel = onRetry?.let { actionLabel },
         onAction = onRetry,
         modifier = modifier,
     )

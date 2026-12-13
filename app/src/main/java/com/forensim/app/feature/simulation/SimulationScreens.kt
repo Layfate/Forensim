@@ -27,6 +27,7 @@ import androidx.compose.foundation.background
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Box
+import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
@@ -586,7 +587,9 @@ fun SimulationSessionScreen(scenarioId: String, user: UserAccount, onExit: () ->
             Column(Modifier.fillMaxSize().padding(padding)) {
                 when (s) {
                     SimStage.Loading -> LoadingState()
-                    is SimStage.Failed -> ErrorState(s.message, vm::load)
+                    is SimStage.Failed -> if (s.retry) ErrorState(s.message, vm::load, title = s.title)
+                        else ErrorState(s.message, onRetry = leave, title = s.title, actionLabel = "Enter another code",
+                            icon = Icons.Outlined.SearchOff)
                     is SimStage.Briefing -> Briefing(vm, s)
                     is SimStage.Report -> Report(vm, s)
                     is SimStage.Result -> Result(vm, s, onExit)

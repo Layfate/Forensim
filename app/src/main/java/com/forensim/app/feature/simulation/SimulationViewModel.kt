@@ -67,7 +67,7 @@ data class SimBrief(val title: String, val kind: String, val template: ScenarioT
 
 sealed interface SimStage {
     data object Loading : SimStage
-    data class Failed(val message: String) : SimStage
+    data class Failed(val message: String, val title: String? = null, val retry: Boolean = true) : SimStage
     data class Briefing(val brief: SimBrief) : SimStage
     data class Playing(val game: SimulationGame) : SimStage
     data class Report(val game: SimulationGame) : SimStage
@@ -121,7 +121,8 @@ class SimulationViewModel(private val c: AppContainer, val source: SimSource, pr
                 SimStage.Briefing(brief().also { brief = it })
             } catch (e: ApiException) {
                 // Case codes get a specific reason (unknown code, closed, not your class...).
-                SimStage.Failed((source as? SimSource.Case)?.let { CaseCode.openError(e, it.code) } ?: e.message)
+                val why = (source as? SimSource.Case)?.let { CaseCode.openError(e, it.code) }
+                SimStage.Failed(why?.message ?: e.message, why?.title, why?.retry ?: true)
             }
         }
     }
@@ -144,8 +145,10 @@ class SimulationViewModel(private val c: AppContainer, val source: SimSource, pr
                 when {
                     c.practiceSync.hasPendingReport(s.code) -> throw ApiException(0,
                         "Your report for this case is saved on this phone. It will be sent automatically when you're back online.")
-                    else -> c.simulation.cachedCaseStart(s.code)?.also { offline = true } ?: throw ApiException(0,
+                    else -> c.simulation.cachedCaseStart(s.code)?.also { offline = true } ?: throw if (e.isNetwork) ApiException(0,
                         "You're offline. A practice case can be played offline once it has been opened online on this phone; graded cases always need a connection.")
+                        // Online, but the server failed or is busy: say so rather than claiming the phone is offline.
+                        else e
                 }
             }
             val location = CaseLocations.byId(started.case.location)

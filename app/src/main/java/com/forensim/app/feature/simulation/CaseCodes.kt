@@ -112,24 +112,31 @@ object CaseCode {
         return ALPHABET[(n - sum % n) % n]
     }
 
-    /** A clear reason a case didn't open, from the server's answer. */
-    fun openError(e: ApiException, code: String): String {
+    /**
+     * Why a case didn't open, from the server's answer. [retry] is false when opening the same code
+     * again can't help (wrong code, closed case...): the page then offers going back to the code field.
+     */
+    data class OpenError(val message: String, val title: String? = null, val retry: Boolean = true)
+
+    fun openError(e: ApiException, code: String): OpenError {
         val msg = e.message
         return when {
-            e.isNetwork -> msg
-            e.code == "P0002" || msg.contains("no case found", true) ->
-                "No case uses the code $code. Check each letter and number with your professor and try again."
-            msg.contains("closed by your professor", true) ->
-                "Case $code has been closed by your professor, so it can't be opened any more."
-            msg.contains("class you have not joined", true) ->
-                "Case $code belongs to a class you haven't joined. Join that class first, then open the case again."
-            msg.contains("already submitted", true) ->
-                "You've already submitted graded case $code. Your result is in My cases."
-            msg == "Not permitted" ->
-                "Case $code belongs to another professor's class, so you can't open it."
-            msg == "Account inactive" ->
-                "Your account is inactive, so cases can't be opened. Contact your administrator."
-            else -> msg.ifBlank { "Couldn't open case $code. Try again in a moment." }
+            e.isNetwork -> OpenError(msg)
+            e.code == "P0002" || msg.contains("no case found", true) -> OpenError(
+                "There's no case with the code $code. Check each letter and number with your professor, then enter it again.",
+                "Invalid case code", retry = false)
+            msg.contains("closed by your professor", true) -> OpenError(
+                "Case $code has been closed by your professor, so it can't be opened any more.", "Case closed", retry = false)
+            msg.contains("class you have not joined", true) -> OpenError(
+                "Case $code belongs to a class you haven't joined. Join that class first, then open the case again.",
+                "Class not joined", retry = false)
+            msg.contains("already submitted", true) -> OpenError(
+                "You've already submitted graded case $code. Your result is in My cases.", "Already submitted", retry = false)
+            msg == "Not permitted" -> OpenError(
+                "Case $code belongs to another professor's class, so you can't open it.", "Not your class", retry = false)
+            msg == "Account inactive" -> OpenError(
+                "Your account is inactive, so cases can't be opened. Contact your administrator.", "Account inactive", retry = false)
+            else -> OpenError(msg.ifBlank { "Couldn't open case $code. Try again in a moment." })
         }
     }
 }
