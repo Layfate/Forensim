@@ -34,7 +34,6 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled._3dRotation
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Home
@@ -733,7 +732,7 @@ private data class ProfTab(
 private val profTabs = listOf(
     ProfTab(R.string.nav_home, ProfHomeRoute, Icons.Filled.Home, Icons.Outlined.Home) { it.hasRoute(ProfHomeRoute::class) },
     ProfTab(R.string.nav_classes, ProfClassesRoute, Icons.Filled.Groups, Icons.Outlined.Groups) { it.hasRoute(ProfClassesRoute::class) },
-    ProfTab(R.string.nav_simulate, SimulateRoute, Icons.Filled._3dRotation, Icons.Filled._3dRotation, prominent = true) { it.hasRoute(SimulateRoute::class) },
+    ProfTab(R.string.nav_simulate, SimulateRoute, com.forensim.app.core.designsystem.Rotate3dIcon, com.forensim.app.core.designsystem.Rotate3dIcon, prominent = true) { it.hasRoute(SimulateRoute::class) },
     ProfTab(R.string.nav_ar, ArRoute, Icons.Filled.ViewInAr, Icons.Outlined.ViewInAr) { it.hasRoute(ArRoute::class) },
     ProfTab(R.string.nav_profile, ProfProfileRoute, Icons.Filled.AccountCircle, Icons.Outlined.AccountCircle) { it.hasRoute(ProfProfileRoute::class) },
 )
@@ -1187,11 +1186,14 @@ private fun ProfessorNotificationsSheet(vm: ProfessorViewModel, onDismiss: () ->
 @Composable
 private fun SubmissionRow(n: com.forensim.app.core.model.AppNotification, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
-    ForensimCard(onClick = onClick, containerColor = if (n.unread) cs.surfaceContainerHigh else cs.surfaceContainer,
+    // Unread: green, the same as in the student's list.
+    val fresh = com.forensim.app.core.designsystem.Accent.EMERALD.colors()
+    ForensimCard(onClick = onClick, containerColor = if (n.unread) fresh.card else cs.surfaceContainer,
+        borderColor = if (n.unread) fresh.border else cs.outlineVariant,
         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = Spacing.md, vertical = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
             // Unread dot, then the text; only the score carries colour.
-            androidx.compose.foundation.layout.Box(Modifier.size(8.dp).background(if (n.unread) cs.primary else androidx.compose.ui.graphics.Color.Transparent,
+            androidx.compose.foundation.layout.Box(Modifier.size(8.dp).background(if (n.unread) fresh.content else androidx.compose.ui.graphics.Color.Transparent,
                 androidx.compose.foundation.shape.CircleShape))
             Column(Modifier.weight(1f)) {
                 Text(n.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)

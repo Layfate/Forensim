@@ -16,16 +16,18 @@ import androidx.compose.ui.unit.sp
  * scale instead of clipping their text.
  */
 object AuthDimens {
-    val Logo: Dp = 56.dp
-    val InputHeight: Dp = 56.dp
-    val ButtonHeight: Dp = 52.dp
-    val Radius: Dp = 10.dp
+    val Logo: Dp = 64.dp
+    /** Text boxes: slimmer than Material's 56 dp default, still a full touch target. */
+    val InputHeight: Dp = 48.dp
+    /** Continue, Google and Facebook. Drawn 44 dp tall; Material keeps the touch area at 48 dp. */
+    val ButtonHeight: Dp = 44.dp
+    val Radius: Dp = 8.dp
     val SocialIcon: Dp = 20.dp
     val ScreenPadding: Dp = 24.dp
     val FieldGap: Dp = 16.dp
     val SectionGap: Dp = 24.dp
-    /** Label above a field. */
-    val LabelGap: Dp = 8.dp
+    /** Description to the first field. */
+    val FormGap: Dp = 32.dp
     /** Heading to description. */
     val HeadingGap: Dp = 8.dp
     val RequirementIcon: Dp = 16.dp
@@ -55,10 +57,9 @@ object AuthType {
         platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
     )
 
-    val Heading = inter(28, 34, Weights.SemiBold, (-0.02).em)
+    val Heading = inter(24, 30, Weights.SemiBold, (-0.02).em)
     val Description = inter(14, 20, Weights.Regular)
-    val Label = inter(14, 20, Weights.Medium)
-    val Input = inter(16, 24, Weights.Regular)
+    val Input = inter(15, 22, Weights.Regular)
     val Button = inter(15, 20, Weights.SemiBold)
     /** Inline links and secondary actions ("Forgot password?", "Sign up"). */
     val Link = inter(14, 20, Weights.Medium)

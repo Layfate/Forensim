@@ -402,6 +402,7 @@ const RED_HERRING_PENALTY = 1;
 
 export const CASE_TYPES: Record<string, string> = {
   theft: "Theft", burglary: "Burglary", assault: "Assault", homicide: "Homicide",
+  murder: "Murder", rape: "Rape", kidnapping: "Kidnapping", poisoning: "Poisoning",
   shooting: "Shooting", drug_possession: "Drug possession", robbery: "Robbery", vandalism: "Vandalism",
 };
 
@@ -411,6 +412,10 @@ const INDICATIVE: Record<string, string[]> = {
   burglary: ["tool_mark", "broken_glass", "shoe_print", "crowbar", "screwdriver", "torn_fabric", "bolt_cutters"],
   assault: ["bloodstain", "blunt_weapon", "hair_fiber", "hammer", "bloody_cloth", "broken_bottle", "brass_knuckles"],
   homicide: ["bloodstain", "knife", "rope", "bloody_cloth", "duct_tape", "zip_ties"],
+  murder: ["knife", "questioned_document", "bloodstain", "bloody_cloth", "rope"],
+  rape: ["torn_fabric", "hair_fiber"],
+  kidnapping: ["zip_ties", "duct_tape", "rope", "questioned_document"],
+  poisoning: ["drinking_glass", "pill_bottle", "syringe"],
   shooting: ["cartridge_case", "bullet", "firearm", "magazine", "shotgun_shell", "ammo_box"],
   drug_possession: ["drug_packet", "digital_scale", "questioned_document", "syringe", "pill_bottle", "cash_bundle", "burnt_spoon", "glass_pipe"],
   robbery: ["firearm", "questioned_document", "ski_mask", "zip_ties"],

@@ -139,7 +139,7 @@ private val LowerRightTriangle = androidx.compose.foundation.shape.GenericShape 
     moveTo(size.width, 0f); lineTo(size.width, size.height); lineTo(0f, size.height); close()
 }
 
-/** Miniature phone: frame, ForenSim badge, a title bar, three tiles and a content block. */
+/** Miniature phone: frame, ForenSim mark, a title bar, three tiles and a content block. */
 @Composable
 private fun PhoneMock(dark: Boolean, modifier: Modifier) {
     val frame = if (dark) Color(0xFF3A3B40) else Palette.LightHair
@@ -152,8 +152,8 @@ private fun PhoneMock(dark: Boolean, modifier: Modifier) {
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         androidx.compose.foundation.Image(
-            androidx.compose.ui.res.painterResource(if (dark) R.drawable.forensim_badge_dark else R.drawable.forensim_badge_light), contentDescription = null,
-            modifier = Modifier.size(20.dp).border(0.5.dp, if (dark) Color(0xFF6A6B70) else Palette.LightHair, CircleShape),
+            androidx.compose.ui.res.painterResource(if (dark) R.drawable.forensim_mark_dark else R.drawable.forensim_mark_light), contentDescription = null,
+            modifier = Modifier.size(20.dp),
         )
         Box(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(block))
         Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {

@@ -4,10 +4,8 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.text.KeyboardOptions
@@ -22,7 +20,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.focus.onFocusChanged
@@ -203,13 +200,14 @@ fun SignInScreen() {
     val switchMode: (Boolean) -> Unit = { create -> createAccount = create; emailChecked = false; vm.clearMessages() }
     BackHandler(enabled = createAccount) { switchMode(false) }
     val emailIssue = if (emailChecked && email.isNotBlank()) SignInViewModel.emailProblem(createAccount, email) else null
+    // A message about the last attempt goes away as soon as something is being fixed.
+    val edited = { if (vm.error != null) vm.clearMessages() }
     val submit = {
-        emailChecked = true
-        if (SignInViewModel.emailProblem(createAccount, email) == null) vm.submit(createAccount, email, password, name, markNew)
+        if (email.isNotBlank()) emailChecked = true
+        // A mistyped address is explained under its field; anything missing, in a banner from submit().
+        if (email.isBlank() || SignInViewModel.emailProblem(createAccount, email) == null) vm.submit(createAccount, email, password, name, markNew)
         else vm.clearMessages()
     }
-    val canSubmit = email.isNotBlank() && password.isNotBlank() &&
-        (!createAccount || (PasswordPolicy.isValid(password) && name.isNotBlank()))
 
     AuthScaffold(
         // Sign up gets a back arrow; Sign in is the root screen.
@@ -222,7 +220,10 @@ fun SignInScreen() {
         } else null,
         footer = {
             if (createAccount) AuthSwitchPrompt(stringResource(R.string.already_have_account), stringResource(R.string.sign_in)) { switchMode(false) }
-            else AuthSwitchPrompt(stringResource(R.string.new_to_forensim), stringResource(R.string.auth_sign_up)) { switchMode(true) }
+            else AuthBottomLinks(
+                stringResource(R.string.auth_sign_up), { switchMode(true) },
+                stringResource(R.string.forgot_password), { resetOpen = true },
+            )
             Spacer(Modifier.height(Spacing.sm))
             LegalFooter(createAccount, onOpen = { legal = it })
         },
@@ -232,19 +233,18 @@ fun SignInScreen() {
         } else {
             AuthHeader(stringResource(R.string.auth_welcome), stringResource(R.string.auth_sign_in_prompt))
         }
-        Spacer(Modifier.height(AuthDimens.SectionGap))
+        Spacer(Modifier.height(AuthDimens.FormGap))
 
         Column(verticalArrangement = Arrangement.spacedBy(AuthDimens.FieldGap)) {
             if (createAccount) {
                 AuthTextField(
-                    label = stringResource(R.string.full_name), value = name, onValueChange = { name = it },
-                    placeholder = stringResource(R.string.full_name_placeholder), contentType = ContentType.PersonFullName,
+                    label = stringResource(R.string.full_name), value = name, onValueChange = { name = it; edited() },
+                    contentType = ContentType.PersonFullName,
                     keyboardOptions = KeyboardOptions(capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Words, imeAction = ImeAction.Next),
                 )
             }
             AuthTextField(
-                label = stringResource(R.string.email_label), value = email, onValueChange = { email = it.trim() },
-                placeholder = stringResource(R.string.email_placeholder),
+                label = stringResource(R.string.email_label), value = email, onValueChange = { email = it.trim(); edited() },
                 contentType = if (createAccount) ContentType.NewUsername else ContentType.Username,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next),
                 modifier = Modifier.onFocusChanged { if (!it.hasFocus && email.isNotBlank()) emailChecked = true },
@@ -252,8 +252,7 @@ fun SignInScreen() {
                 errorAction = emailIssue?.second?.let { fixed -> "Use $fixed" to { email = fixed } },
             )
             AuthPasswordField(
-                label = stringResource(R.string.password), value = password, onValueChange = { password = it },
-                placeholder = stringResource(if (createAccount) R.string.new_password_placeholder else R.string.password_placeholder),
+                label = stringResource(if (createAccount) R.string.new_password_placeholder else R.string.password), value = password, onValueChange = { password = it; edited() },
                 visible = showPassword, onToggleVisible = { showPassword = !showPassword },
                 contentType = if (createAccount) ContentType.NewPassword else ContentType.Password,
                 onDone = submit,
@@ -263,21 +262,16 @@ fun SignInScreen() {
         if (createAccount) {
             Spacer(Modifier.height(Spacing.sm + Spacing.xs))
             PasswordRequirements(password)
-        } else {
-            // The 48 dp touch target already gives this row its spacing.
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-                AuthTextAction(stringResource(R.string.forgot_password), Modifier.offset(x = Spacing.xs)) { resetOpen = true }
-            }
         }
 
         (vm.error ?: oauthError)?.let { Spacer(Modifier.height(Spacing.md)); Banner(it, Tone.ERROR) }
         vm.info?.let { Spacer(Modifier.height(Spacing.md)); Banner(it, Tone.PRIMARY) }
         if (vm.info == null) signedOutMessage?.let { Spacer(Modifier.height(Spacing.md)); Banner(it, Tone.SUCCESS) }
 
-        Spacer(Modifier.height(if (createAccount) AuthDimens.SectionGap else Spacing.sm))
+        Spacer(Modifier.height(AuthDimens.SectionGap))
         AuthPrimaryButton(
             text = stringResource(if (createAccount) R.string.auth_sign_up else R.string.auth_continue),
-            enabled = canSubmit, loading = busy, onClick = submit,
+            loading = busy, onClick = submit,
         )
         Spacer(Modifier.height(AuthDimens.SectionGap))
         AuthDivider(stringResource(R.string.auth_or))

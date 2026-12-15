@@ -29,6 +29,10 @@ class CameraFeed(context: android.content.Context) {
     @Volatile private var rotationDegrees = 0
     @Volatile private var hasFrame = false
     private var loggedMatrix = false
+    private var latched = false
+
+    /** When the image [draw] shows was taken (System.nanoTime clock); 0 before the first one. */
+    var frameTimeNanos = 0L; private set
 
     private var textureId = 0
     private var program = 0
@@ -75,15 +79,27 @@ class CameraFeed(context: android.content.Context) {
         uTexMatrix = GLES30.glGetUniformLocation(program, "uTexMatrix")
     }
 
-    /** Draws the latest camera image filling a [viewWidth] x [viewHeight] view (cropped, never stretched). */
-    fun draw(viewWidth: Int, viewHeight: Int) {
-        if (!hasFrame || bufferWidth == 0) return
+    /**
+     * Takes the newest camera image as the one the next [draw] shows, so its [frameTimeNanos] is
+     * known before anything is placed on it. Optional: [draw] does it when this wasn't called.
+     */
+    fun latch() {
+        if (latched || !hasFrame || bufferWidth == 0) return
         try {
             texture.updateTexImage()
             texture.getTransformMatrix(texMatrix)
         } catch (e: RuntimeException) {
             return // surface released (screen closing)
         }
+        latched = true
+        frameTimeNanos = captureTimeNanos(texture.timestamp, System.nanoTime(), android.os.SystemClock.elapsedRealtimeNanos())
+    }
+
+    /** Draws the latest camera image filling a [viewWidth] x [viewHeight] view (cropped, never stretched). */
+    fun draw(viewWidth: Int, viewHeight: Int) {
+        latch()
+        if (!latched) return
+        latched = false
         val rot = Math.floorMod(rotationDegrees, 360)
         // The buffer's shape as it appears on screen once turned upright.
         val turned = rot == 90 || rot == 270

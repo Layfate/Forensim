@@ -15,9 +15,9 @@ import kotlin.math.exp
 
 /**
  * "Scan evidence": the live camera, and on a recognised picture ([ImageScanner]) a cyan frame
- * round it, a scan sweep when it is first found, and its evidence file as a hologram card
- * ([HoloCard]) standing beside it in the same plane, following the picture as the phone moves.
- * The card goes on the side of the picture that is "up" on screen, so its text is never upside down.
+ * lying exactly on its edges ([PictureFrame]), a scan sweep when it is first found, and its evidence
+ * file as a hologram card ([HoloCard]) above or below it. The card follows the picture but always
+ * faces the viewer, level with the screen, so its text is never tilted, skewed or upside down.
  *
  * Like extended tracking: each sighting fixes the picture's place in the room using the phone's
  * rotation sensor ([onRotation]), so when the picture leaves the view (or the scanner misses a few
@@ -42,14 +42,22 @@ class ScanRenderer(assets: AssetManager, private val feed: CameraFeed) : GlesRen
         set(v) { field = v.coerceIn(MIN_ZOOM, MAX_ZOOM) }
 
     private val card = HoloCard()
+    private val frame = PictureFrame()
+    /** Steadies the picture's pose: in the room while [anchored], otherwise relative to the camera. */
+    private val filter = PoseFilter()
+    private var opacity = 1f
     private var viewWidth = 1
     private var viewHeight = 1
     private val target = FloatArray(16)
     private val smooth = FloatArray(16)
-    private val local = FloatArray(16)
     private val cardModel = FloatArray(16)
     private val viewProj = FloatArray(16)
-    private val m = FloatArray(16)
+    private val toCamera = FloatArray(16)
+    /** The picture as the viewer sees it, at its centre's distance [depth]: centre x, top and bottom (metres). */
+    private var depth = 0f
+    private var midX = 0f
+    private var topY = 0f
+    private var bottomY = 0f
     private var current: ScanHit? = null
     private var foundAt = 0L
     private var visible = false
@@ -62,7 +70,7 @@ class ScanRenderer(assets: AssetManager, private val feed: CameraFeed) : GlesRen
     /** Card scale from fitting it on screen; 0 = not fitted yet. Settles after [FIT_MS], then stays. */
     private var fit = 0f
     private var lastFitAt = 0L
-    /** The scale actually drawn: [fit] × [userZoom], eased. */
+    /** The scale actually drawn: [fit] Ã— [userZoom], eased. */
     private var shown = 0f
     private var fitStartedAt = 0L
     @Volatile private var refitRequested = false
@@ -111,16 +119,25 @@ class ScanRenderer(assets: AssetManager, private val feed: CameraFeed) : GlesRen
         }
     }
 
-    /** The orientation recorded nearest [time] (System.nanoTime) into [out]; false if none yet. */
+    /**
+     * The phone's orientation at [time] (System.nanoTime) into [out], blended between the readings
+     * just before and after it (they are so close together that blending the numbers is exact enough);
+     * the nearest reading outside the recorded span. False if there are none yet.
+     */
     private fun rotationAt(time: Long, out: FloatArray): Boolean = synchronized(lock) {
         if (historyCount == 0) return false
-        var best = -1
-        var bestGap = Long.MAX_VALUE
+        var before = -1
+        var after = -1
         for (i in 0 until historyCount) {
-            val gap = kotlin.math.abs(historyTime[i] - time)
-            if (gap < bestGap) { bestGap = gap; best = i }
+            val t = historyTime[i]
+            if (t <= time) { if (before < 0 || t > historyTime[before]) before = i }
+            else if (after < 0 || t < historyTime[after]) after = i
         }
-        System.arraycopy(history[best], 0, out, 0, 9)
+        val a = history[if (before >= 0) before else after]
+        val b = history[if (after >= 0) after else before]
+        val f = if (before < 0 || after < 0) 0f
+            else ((time - historyTime[before]).toDouble() / (historyTime[after] - historyTime[before])).toFloat()
+        for (i in 0..8) out[i] = a[i] + (b[i] - a[i]) * f
         true
     }
 
@@ -134,6 +151,7 @@ class ScanRenderer(assets: AssetManager, private val feed: CameraFeed) : GlesRen
         super.onSurfaceCreated(gl, config)
         feed.onGlCreated()
         card.onGlCreated()
+        frame.onGlCreated()
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
@@ -144,7 +162,11 @@ class ScanRenderer(assets: AssetManager, private val feed: CameraFeed) : GlesRen
     override fun drawBackground() = feed.draw(viewWidth, viewHeight)
 
     override fun update(dt: Float) {
+        // The camera image about to be shown, and when it was taken: everything is placed for that
+        // moment (not for "now"), so the frame doesn't run ahead of the picture when the phone turns.
+        feed.latch()
         val now = System.nanoTime()
+        val shownAt = feed.frameTimeNanos.takeIf { it != 0L && now - it < FRESH_NS } ?: now
         val hit = scanner?.latest?.takeIf { now - it.pose.timeNanos < FRESH_NS }
         val newPicture = hit != null && current?.target?.key != hit.target.key
 
@@ -152,21 +174,20 @@ class ScanRenderer(assets: AssetManager, private val feed: CameraFeed) : GlesRen
             // A new sighting: where the picture is in the room, using the phone's orientation
             // when the camera frame was taken.
             CvPose.toGl(hit.pose, target)
-            anchored = rotationAt(hit.pose.timeNanos - CAPTURE_LAG_NS, rThen)
+            val wasAnchored = anchored
+            anchored = rotationAt(hit.pose.timeNanos, rThen)
             if (anchored) { toMat4(rThen, r4, inverse = false); Matrix.multiplyMM(anchor, 0, r4, 0, target, 0) }
+            else System.arraycopy(target, 0, anchor, 0, 16)
+            // Positions in the room and relative to the camera don't mix: start again when that changes.
+            if (wasAnchored != anchored) visible = false
             anchorTime = hit.pose.timeNanos
             current = hit
         }
         val cur = current
         if (cur == null) { visible = false; return }
 
-        val held = anchored && rotationAt(now, rNow)
-        if (held) {
-            // The picture seen from where the phone points now (sensor-predicted, so it also keeps up
-            // between camera frames and when the picture leaves the view).
-            toMat4(rNow, r4, inverse = true)
-            Matrix.multiplyMM(target, 0, r4, 0, anchor, 0)
-        } else if (hit == null) {
+        val held = anchored && rotationAt(shownAt, rNow)
+        if (!held && hit == null) {
             // No rotation sensor: hide when the picture is out of view, forget it a little later.
             visible = false
             _tracking.value = false
@@ -176,18 +197,29 @@ class ScanRenderer(assets: AssetManager, private val feed: CameraFeed) : GlesRen
 
         if (newPicture || !visible) {
             // Newly found (or back in view without a sensor): jump there, no gliding in from the old place.
-            System.arraycopy(target, 0, smooth, 0, 16)
+            filter.snap(anchor)
             if (newPicture) {
                 foundAt = SystemClock.uptimeMillis()
                 fit = 0f; shown = 0f; side = 1f; userZoom = 1f
                 fitStartedAt = foundAt
             }
         } else {
-            // Smooth out the measurement's tremble while staying quick to follow real motion.
-            val k = 1f - exp(-dt * (if (hit != null) 18f else 30f))
-            for (i in 0 until 16) smooth[i] += (target[i] - smooth[i]) * k
+            // Steadied in the room, so turning the phone is followed without any delay.
+            val t = cur.pose.translation
+            filter.follow(anchor, dt, kotlin.math.sqrt(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]))
+        }
+        if (held) {
+            // The picture seen from where the phone pointed when the image on screen was taken (also
+            // keeps up between camera frames and when the picture leaves the view).
+            filter.toMatrix(target)
+            toMat4(rNow, toCamera, inverse = true)
+            Matrix.multiplyMM(smooth, 0, toCamera, 0, target, 0)
+        } else {
+            filter.toMatrix(smooth)
         }
         visible = true
+        // Dimmer while it is only held in place: less certain than a live sighting.
+        opacity += ((if (hit != null) 1f else 0.5f) - opacity) * (1f - exp(-dt * 8f))
         _tracking.value = hit != null
         _found.value = cur.target
         Matrix.setIdentityM(view, 0)
@@ -195,48 +227,23 @@ class ScanRenderer(assets: AssetManager, private val feed: CameraFeed) : GlesRen
         CvPose.projection(cur.pose, viewWidth, viewHeight, NEAR, FAR, projection)
     }
 
-    override fun draw() {
-        val hit = current ?: return
-        if (!visible) return
-        val w = hit.widthM
-        val h = hit.heightM
-        // Corner brackets round the picture, just above the paper.
-        val t = 0.0025f
-        val arm = minOf(w, h) * 0.22f
-        for ((sx, sy) in listOf(-1f to 1f, 1f to 1f, 1f to -1f, -1f to -1f)) {
-            val cx = sx * (w / 2 + 0.004f)
-            val cy = sy * (h / 2 + 0.004f)
-            bar(cx - sx * arm / 2, cy, arm, t)
-            bar(cx, cy - sy * arm / 2, t, arm)
-        }
-        // Scan sweep for the first moment after the picture is found.
-        val s = (SystemClock.uptimeMillis() - foundAt) / 700f
-        if (s < 1f) bar(0f, h / 2 - h * s, w, 0.003f, glow = 1f)
-    }
-
-    /** A flat glowing bar in the picture's plane, centred at ([x], [y]), [sx] by [sy] metres. */
-    private fun bar(x: Float, y: Float, sx: Float, sy: Float, glow: Float = 0.9f) {
-        System.arraycopy(smooth, 0, m, 0, 16)
-        Matrix.translateM(m, 0, x, y, 0.002f)
-        Matrix.scaleM(m, 0, sx, sy, 0.001f)
-        drawCubeModel(m, CYAN, glow)
-    }
+    /** Nothing solid in this scene: the frame and the card are drawn in [drawOverlay]. */
+    override fun draw() = Unit
 
     override fun drawOverlay() {
         val hit = current ?: return
-        if (!visible || !card.visible) return
-        // Which way is "up" on screen for the picture: its y axis (view = identity, so the
-        // matrix's y column is already in camera space). Upside down on screen: flip the card.
-        val flip = if (smooth[5] < 0f) -1f else 1f
+        if (!visible) return
         Matrix.multiplyMM(viewProj, 0, projection, 0, view, 0)
+        frame.draw(viewProj, smooth, hit.widthM, hit.heightM, SystemClock.uptimeMillis() - foundAt, opacity)
+        if (!card.visible || !measure(hit)) return
 
         // The card goes above the picture, or below it when there is more room there, as big as
         // fits between the status chip and the bottom panel (so no part of it is cut off).
         val nowMs = SystemClock.uptimeMillis()
         if (refitRequested) { refitRequested = false; fitStartedAt = nowMs }
         if (nowMs - fitStartedAt < FIT_MS || fit <= 0f) {
-            val above = fitScale(hit, flip, 1f)
-            val below = fitScale(hit, flip, -1f)
+            val above = fitScale(hit, 1f)
+            val below = fitScale(hit, -1f)
             if (side > 0f && below > above + SIDE_SWITCH) side = -1f
             else if (side < 0f && above > below + SIDE_SWITCH) side = 1f
             val want = (if (side > 0f) above else below).takeIf { it > 0f } ?: MIN_SCALE
@@ -248,27 +255,53 @@ class ScanRenderer(assets: AssetManager, private val feed: CameraFeed) : GlesRen
         // Once settled the card keeps its size in the room (closer = bigger), times the pinch zoom.
         shown += (fit * userZoom - shown) * (if (shown <= 0f) 1f else 0.25f)
 
-        cardModel(hit, flip, side, shown, cardModel)
+        placeCard(hit, side, shown, cardModel)
         card.draw(viewProj, cardModel)
     }
 
-    /** The card's model matrix, scaled by [scale], on [side] (1 above, -1 below) of the picture. */
-    private fun cardModel(hit: ScanHit, flip: Float, side: Float, scale: Float, out: FloatArray) {
+    /** Works out [depth], [midX], [topY] and [bottomY]; false if part of the picture is behind the camera. */
+    private fun measure(hit: ScanHit): Boolean {
+        depth = -smooth[14]
+        if (depth <= NEAR) return false
+        midX = smooth[12]
+        topY = -Float.MAX_VALUE
+        bottomY = Float.MAX_VALUE
+        for ((cx, cy) in CORNERS) {
+            corner[0] = cx * hit.widthM; corner[1] = cy * hit.heightM; corner[2] = 0f; corner[3] = 1f
+            Matrix.multiplyMV(clip, 0, smooth, 0, corner, 0)
+            if (-clip[2] <= NEAR) return false
+            // As if every corner were at the centre's distance, where the card stands.
+            val y = clip[1] / -clip[2] * depth
+            topY = maxOf(topY, y)
+            bottomY = minOf(bottomY, y)
+        }
+        return true
+    }
+
+    /**
+     * The card's model matrix, scaled by [scale], above ([side] 1) or below (-1) the picture: upright
+     * and facing the camera, moved sideways a little when that keeps it on screen.
+     */
+    private fun placeCard(hit: ScanHit, side: Float, scale: Float, out: FloatArray) {
         val width = hit.widthM * 1.15f * scale
         val height = width * card.heightPerWidth
         val gap = hit.widthM * 0.06f
-        HoloCard.model(local, Vec3(0f, side * flip * (hit.heightM / 2 + gap + height / 2), 0.004f),
-            Vec3(flip, 0f, 0f), Vec3(0f, flip, 0f), width, card.heightPerWidth)
-        Matrix.multiplyMM(out, 0, smooth, 0, local, 0)
+        val y = if (side > 0f) topY + gap + height / 2 else bottomY - gap - height / 2
+        // Screen edges at this distance, half a card inwards.
+        val left = (projection[8] - 1f + MARGIN) * depth / projection[0] + width / 2
+        val right = (projection[8] + 1f - MARGIN) * depth / projection[0] - width / 2
+        val reach = hit.widthM * 0.4f
+        val x = if (left < right) midX + (midX.coerceIn(left, right) - midX).coerceIn(-reach, reach) else midX
+        HoloCard.model(out, Vec3(x, y, -depth), Vec3(1f, 0f, 0f), Vec3(0f, 1f, 0f), width, card.heightPerWidth)
     }
 
     /** The largest scale (up to [MAX_SCALE]) at which the card on [side] is fully on screen; 0 if none. */
-    private fun fitScale(hit: ScanHit, flip: Float, side: Float): Float {
+    private fun fitScale(hit: ScanHit, side: Float): Float {
         val top = 1f - 2f * (safeTopPx / viewHeight) - MARGIN
         val bottom = -1f + 2f * ((viewHeight - safeBottomPx) / viewHeight) + MARGIN
         var s = MAX_SCALE
         while (s >= MIN_SCALE) {
-            cardModel(hit, flip, side, s, fitModel)
+            placeCard(hit, side, s, fitModel)
             Matrix.multiplyMM(fitMvp, 0, viewProj, 0, fitModel, 0)
             var ok = true
             for ((cx, cy) in CORNERS) {
@@ -277,7 +310,7 @@ class ScanRenderer(assets: AssetManager, private val feed: CameraFeed) : GlesRen
                 if (clip[3] <= 0f) { ok = false; break }
                 val x = clip[0] / clip[3]
                 val y = clip[1] / clip[3]
-                if (x < -1f + MARGIN || x > 1f - MARGIN || y > top || y < bottom) { ok = false; break }
+                if (x < -1f + MARGIN - ROUNDING || x > 1f - MARGIN + ROUNDING || y > top || y < bottom) { ok = false; break }
             }
             if (ok) return s
             s -= 0.05f
@@ -286,13 +319,10 @@ class ScanRenderer(assets: AssetManager, private val feed: CameraFeed) : GlesRen
     }
 
     private companion object {
-        val CYAN = floatArrayOf(0.24f, 0.89f, 0.95f)
         /** A sighting older than this no longer counts as "in view". */
         const val FRESH_NS = 400_000_000L
         /** Out of view this long: the picture is forgotten (its card is hidden). */
         const val FORGET_NS = 1_500_000_000L
-        /** Camera frames are measured this long before the scanner stamps them (rough). */
-        const val CAPTURE_LAG_NS = 50_000_000L
         /** Phone orientations kept (about half a second at the game sensor rate). */
         const val HISTORY = 32
         /** How long after a picture is found the card keeps fitting itself on screen. */
@@ -308,6 +338,8 @@ class ScanRenderer(assets: AssetManager, private val feed: CameraFeed) : GlesRen
         const val SIDE_SWITCH = 0.15f
         /** Free space kept round the card, in normalised screen units. */
         const val MARGIN = 0.03f
+        /** Lets a card moved exactly to the margin still count as fitting. */
+        const val ROUNDING = 0.001f
         val CORNERS = listOf(-0.5f to -0.5f, 0.5f to -0.5f, -0.5f to 0.5f, 0.5f to 0.5f)
     }
 }

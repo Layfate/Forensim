@@ -57,6 +57,10 @@ Some migrations depend on earlier ones being applied first:
    case. Apply the migration before redeploying
    `submit-simulation`. It also restricts quiz submission notifications to professors who can
    review the grade and makes avatar reads require an active account.
+10. **Murder, rape, kidnapping and poisoning cases** need
+   `20261215000001_murder_rape_kidnapping_poisoning.sql` *and* a redeploy of `submit-simulation`.
+   Students need the matching app release too: older versions don't list these types in the case
+   report, so they can't choose the right answer.
 
 ## Security model
 

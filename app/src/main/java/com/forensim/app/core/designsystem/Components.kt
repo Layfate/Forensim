@@ -122,12 +122,12 @@ fun headerGreeting(fullName: String): String = fullName.trim().let { name ->
     else androidx.compose.ui.res.stringResource(com.forensim.app.R.string.greeting_hi, name)
 }
 
-/** Home header sizes: a slightly larger profile avatar and a smaller logo badge beside the greeting. */
+/** Home header sizes: a slightly larger profile avatar and a smaller logo mark beside the greeting. */
 val HeaderAvatarSize = 52.dp
 val HeaderLogoSize = 44.dp
 
 /**
- * Home tab header: logo badge, a two-line greeting ("Hi Robin," over "Welcome back") and the
+ * Home tab header: logo mark, a two-line greeting ("Hi Robin," over "Welcome back") and the
  * profile avatar, kept compact (8 dp above, 12 dp below).
  */
 @Composable

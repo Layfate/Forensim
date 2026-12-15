@@ -19,7 +19,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.School
-import androidx.compose.material.icons.filled._3dRotation
 import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Person
@@ -86,7 +85,7 @@ private val topLevel = listOf(
     TopLevel(R.string.nav_home, HomeRoute, Icons.Filled.Home, Icons.Outlined.Home) { it.hasRoute(HomeRoute::class) },
     TopLevel(R.string.nav_classes, LearnRoute, Icons.Filled.School, Icons.Outlined.School) { it.hasRoute(LearnRoute::class) },
     // Centre action: drawn as a raised circle, always filled.
-    TopLevel(R.string.nav_simulate, SimulateRoute, Icons.Filled._3dRotation, Icons.Filled._3dRotation, prominent = true) { it.hasRoute(SimulateRoute::class) },
+    TopLevel(R.string.nav_simulate, SimulateRoute, com.forensim.app.core.designsystem.Rotate3dIcon, com.forensim.app.core.designsystem.Rotate3dIcon, prominent = true) { it.hasRoute(SimulateRoute::class) },
     TopLevel(R.string.nav_ar, ArRoute, Icons.Filled.ViewInAr, Icons.Outlined.ViewInAr) { it.hasRoute(ArRoute::class) },
     TopLevel(R.string.nav_profile, ProfileRoute, Icons.Filled.Person, Icons.Outlined.Person) { it.hasRoute(ProfileRoute::class) },
 )

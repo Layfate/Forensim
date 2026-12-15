@@ -510,17 +510,7 @@ fun HomeScreen(
                 }
                 item("quick") {
                     SectionHeader(stringResource(R.string.home_quick_actions))
-                    Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                        val lab = com.forensim.app.core.designsystem.Accent.INDIGO.colors()
-                        val ar = com.forensim.app.core.designsystem.Accent.TEAL.colors()
-                        val tutor = com.forensim.app.core.designsystem.Accent.VIOLET.colors()
-                        QuickAction(com.forensim.app.core.designsystem.PhIcons.Cube, stringResource(R.string.home_lab), stringResource(R.string.home_lab_sub), openSimulate, Modifier.weight(1f),
-                            lab.container, lab.content)
-                        QuickAction(com.forensim.app.core.designsystem.PhIcons.CubeFocus, stringResource(R.string.home_ar), stringResource(R.string.home_ar_sub), openAr, Modifier.weight(1f),
-                            ar.container, ar.content)
-                        QuickAction(com.forensim.app.core.designsystem.PhIcons.Sparkle, stringResource(R.string.home_tutor), stringResource(R.string.home_tutor_sub), openTutor, Modifier.weight(1f),
-                            tutor.container, tutor.content)
-                    }
+                    QuickActions(openSimulate, openAr, openTutor)
                 }
                 val waiting = d.subjects.filter { it.pending }
                 if (waiting.isNotEmpty()) item("waiting") {
@@ -652,6 +642,22 @@ private fun JoinClassCard(vm: StudentDashboardViewModel, first: Boolean) {
                 }
             }
         }
+    }
+}
+
+/** Home shortcuts: the 3D lab, AR evidence and the AI tutor. */
+@Composable
+internal fun QuickActions(openSimulate: () -> Unit, openAr: () -> Unit, openTutor: () -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+        val lab = com.forensim.app.core.designsystem.Accent.INDIGO.colors()
+        val ar = com.forensim.app.core.designsystem.Accent.TEAL.colors()
+        val tutor = com.forensim.app.core.designsystem.Accent.VIOLET.colors()
+        QuickAction(com.forensim.app.core.designsystem.LineIcons.Flask, stringResource(R.string.home_lab), stringResource(R.string.home_lab_sub), openSimulate, Modifier.weight(1f),
+            lab.container, lab.content)
+        QuickAction(com.forensim.app.core.designsystem.LineIcons.ArCube, stringResource(R.string.home_ar), stringResource(R.string.home_ar_sub), openAr, Modifier.weight(1f),
+            ar.container, ar.content)
+        QuickAction(com.forensim.app.core.designsystem.LineIcons.Bot, stringResource(R.string.home_tutor), stringResource(R.string.home_tutor_sub), openTutor, Modifier.weight(1f),
+            tutor.container, tutor.content)
     }
 }
 
@@ -921,11 +927,11 @@ private fun NewQuizzesCard(
     onOpen: (com.forensim.app.core.model.AppNotification) -> Unit,
     onDismissAll: () -> Unit,
 ) {
-    val accent = com.forensim.app.core.designsystem.Accent.AMBER
+    val accent = com.forensim.app.core.designsystem.Accent.EMERALD
     val c = accent.colors()
     com.forensim.app.core.designsystem.AccentCard(accent, contentPadding = androidx.compose.foundation.layout.PaddingValues(Spacing.md)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            com.forensim.app.core.designsystem.AccentIconTile(com.forensim.app.core.designsystem.PhIcons.BellRinging, accent, size = 36.dp)
+            com.forensim.app.core.designsystem.AccentIconTile(com.forensim.app.core.designsystem.SolarIcons.BellBing, accent, size = 40.dp)
             Spacer(Modifier.width(Spacing.sm))
             Column(Modifier.weight(1f)) {
                 Text(if (unread.size == 1) "New quiz from your professor" else "${unread.size} new quizzes",
@@ -976,26 +982,41 @@ private fun NotificationsSheet(vm: StudentDashboardViewModel, onDismiss: () -> U
             }
             androidx.compose.foundation.lazy.LazyColumn(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
                 items(vm.notifications, key = { it.id }) { n ->
-                    val accent = if (n.unread) com.forensim.app.core.designsystem.Accent.AMBER else com.forensim.app.core.designsystem.Accent.SKY
-                    ForensimCard(onClick = { vm.markRead(listOf(n.id)); n.quizId?.let(openQuiz) },
-                        containerColor = if (n.unread) accent.colors().card else MaterialTheme.colorScheme.surfaceContainer,
-                        borderColor = if (n.unread) accent.colors().border else MaterialTheme.colorScheme.outlineVariant) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                            com.forensim.app.core.designsystem.AccentIconTile(
-                                if (n.kind == "join_result") com.forensim.app.core.designsystem.PhIcons.UsersThree else com.forensim.app.core.designsystem.PhIcons.Exam,
-                                accent, size = 36.dp)
-                            Column(Modifier.weight(1f)) {
-                                Text(n.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                Text(n.body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(timeAgo(n.createdAt), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            if (n.unread) androidx.compose.foundation.layout.Box(Modifier.size(8.dp)
-                                .clip(androidx.compose.foundation.shape.CircleShape).background(accent.colors().content))
-                        }
-                    }
+                    NotificationRow(n) { vm.markRead(listOf(n.id)); n.quizId?.let(openQuiz) }
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun NotificationRow(n: com.forensim.app.core.model.AppNotification, onClick: () -> Unit) {
+    // Unread stands out in green; read ones fall back to a quiet blue tile on a plain card.
+    val accent = if (n.unread) com.forensim.app.core.designsystem.Accent.EMERALD else com.forensim.app.core.designsystem.Accent.SKY
+    ForensimCard(onClick = onClick,
+        containerColor = if (n.unread) accent.colors().card else MaterialTheme.colorScheme.surfaceContainer,
+        borderColor = if (n.unread) accent.colors().border else MaterialTheme.colorScheme.outlineVariant) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+            com.forensim.app.core.designsystem.AccentIconTile(
+                notificationIcon(n), accent, size = 40.dp)
+            Column(Modifier.weight(1f)) {
+                Text(n.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(n.body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(timeAgo(n.createdAt), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (n.unread) androidx.compose.foundation.layout.Box(Modifier.size(8.dp)
+                .clip(androidx.compose.foundation.shape.CircleShape).background(accent.colors().content))
+        }
+    }
+}
+
+/** Quiz: a checked clipboard. Class news: a ticked person when approved, the class group otherwise. */
+private fun notificationIcon(n: com.forensim.app.core.model.AppNotification): androidx.compose.ui.graphics.vector.ImageVector {
+    val icons = com.forensim.app.core.designsystem.SolarIcons
+    return when {
+        n.kind != "join_result" -> icons.ClipboardCheck
+        n.title.startsWith("You're in") -> icons.UserCheck // title set by the server on approval
+        else -> icons.UsersGroup
     }
 }
 

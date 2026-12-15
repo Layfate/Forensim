@@ -6,9 +6,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -25,6 +28,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -42,11 +46,13 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -54,6 +60,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -74,7 +81,6 @@ import com.forensim.app.core.designsystem.ForensimMark
 import com.forensim.app.core.designsystem.ForensimTheme
 import com.forensim.app.core.designsystem.IconButton
 import com.forensim.app.core.designsystem.LocalReducedMotion
-import com.forensim.app.core.designsystem.OutlinedTextField
 import com.forensim.app.core.designsystem.Spacing
 import com.forensim.app.core.designsystem.Weights
 import com.forensim.app.core.designsystem.forensimFieldColors
@@ -141,24 +147,25 @@ private fun authFieldColors() = MaterialTheme.colorScheme.let { cs ->
         focusedIndicatorColor = cs.onSurface,
         unfocusedIndicatorColor = cs.outline,
         cursorColor = cs.onSurface,
-        // Lighter than typed text, so an example address never reads as already filled in.
-        focusedPlaceholderColor = cs.onSurfaceVariant.copy(alpha = 0.7f),
-        unfocusedPlaceholderColor = cs.onSurfaceVariant.copy(alpha = 0.7f),
+        // The placeholder is the field's name, so it has to be easy to read.
+        focusedPlaceholderColor = cs.onSurfaceVariant,
+        unfocusedPlaceholderColor = cs.onSurfaceVariant,
         focusedContainerColor = Color.Transparent,
         unfocusedContainerColor = Color.Transparent,
     )
 }
 
 /**
- * A text field with its label above it (not floating inside), so the label is always visible and
- * the field itself stays a calm, even height. The label is also the field's TalkBack name.
+ * A slim text box with its [label] inside it until something is typed. The label is always the
+ * field's TalkBack name. Built on BasicTextField because Material's own field has fixed padding
+ * that makes it at least 56 dp tall.
  */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 internal fun AuthTextField(
     label: String,
     value: String,
     onValueChange: (String) -> Unit,
-    placeholder: String,
     contentType: ContentType,
     modifier: Modifier = Modifier,
     keyboardOptions: KeyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
@@ -173,27 +180,39 @@ internal fun AuthTextField(
 ) {
     val cs = MaterialTheme.colorScheme
     Column(modifier.fillMaxWidth()) {
-        Text(label, style = AuthType.Label, color = cs.onSurface)
-        Spacer(Modifier.height(AuthDimens.LabelGap))
-        OutlinedTextField(
+        val interaction = remember { MutableInteractionSource() }
+        val colors = authFieldColors()
+        BasicTextField(
             value = value, onValueChange = onValueChange, singleLine = true, enabled = enabled,
             textStyle = AuthType.Input.copy(color = cs.onSurface),
-            placeholder = { Text(placeholder, style = AuthType.Input, maxLines = 1) },
-            trailingIcon = trailingIcon,
+            cursorBrush = SolidColor(if (error != null) cs.error else cs.onSurface),
             visualTransformation = visualTransformation,
             keyboardOptions = keyboardOptions, keyboardActions = keyboardActions,
-            isError = error != null,
-            shape = AuthDimens.Shape, colors = authFieldColors(),
+            interactionSource = interaction,
             modifier = Modifier.fillMaxWidth().heightIn(min = AuthDimens.InputHeight).semantics {
                 this.contentDescription = label
                 this.contentType = contentType
+                if (error != null) error(error)
+            },
+            decorationBox = { inner ->
+                OutlinedTextFieldDefaults.DecorationBox(
+                    value = value, innerTextField = inner, enabled = enabled, singleLine = true,
+                    visualTransformation = visualTransformation, interactionSource = interaction, isError = error != null,
+                    placeholder = { Text(label, style = AuthType.Input, maxLines = 1) },
+                    trailingIcon = trailingIcon, colors = colors,
+                    contentPadding = PaddingValues(horizontal = Spacing.md, vertical = 12.dp),
+                    container = {
+                        OutlinedTextFieldDefaults.Container(enabled = enabled, isError = error != null,
+                            interactionSource = interaction, colors = colors, shape = AuthDimens.Shape)
+                    },
+                )
             },
         )
         if (error != null) {
             Spacer(Modifier.height(6.dp))
             Text(error, style = AuthType.Requirement, color = cs.error,
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-            errorAction?.let { (text, onClick) -> AuthTextAction(text, Modifier.offset(x = (-Spacing.xs)), onClick) }
+            errorAction?.let { (text, onClick) -> AuthTextAction(text, Modifier.offset(x = (-Spacing.xs)), onClick = onClick) }
         }
     }
 }
@@ -204,14 +223,13 @@ internal fun AuthPasswordField(
     label: String,
     value: String,
     onValueChange: (String) -> Unit,
-    placeholder: String,
     visible: Boolean,
     onToggleVisible: () -> Unit,
     contentType: ContentType,
     onDone: () -> Unit,
 ) {
     AuthTextField(
-        label = label, value = value, onValueChange = onValueChange, placeholder = placeholder, contentType = contentType,
+        label = label, value = value, onValueChange = onValueChange, contentType = contentType,
         visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
         keyboardActions = KeyboardActions(onDone = { onDone() }),
@@ -227,35 +245,40 @@ internal fun AuthPasswordField(
     )
 }
 
-/** The main action: a solid block in the brand maroon, matching the app icon. */
+/**
+ * The main action: a solid block in the brand maroon, matching the app icon. Always tappable (except
+ * while [loading]): tapping with something missing says what it is.
+ */
 @Composable
-internal fun AuthPrimaryButton(text: String, enabled: Boolean, loading: Boolean, onClick: () -> Unit) {
+internal fun AuthPrimaryButton(text: String, loading: Boolean, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     com.forensim.app.core.designsystem.Button(
-        onClick = onClick, enabled = enabled && !loading, shape = AuthDimens.Shape,
+        onClick = onClick, enabled = !loading, shape = AuthDimens.Shape,
         colors = ButtonDefaults.buttonColors(
             containerColor = cs.primary, contentColor = cs.onPrimary,
-            disabledContainerColor = cs.onBackground.copy(alpha = 0.12f), disabledContentColor = cs.onBackground.copy(alpha = 0.38f),
+            // Only disabled while loading: keep the colour, so it doesn't flash grey.
+            disabledContainerColor = cs.primary, disabledContentColor = cs.onPrimary,
         ),
         modifier = Modifier.fillMaxWidth().heightIn(min = AuthDimens.ButtonHeight).semantics { if (loading) contentDescription = text },
     ) {
         if (loading && !LocalReducedMotion.current) {
-            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = cs.onBackground)
+            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = cs.onPrimary)
         } else {
             Text(text, style = AuthType.Button, textAlign = TextAlign.Center)
         }
     }
 }
 
-/** "Forgot password?"-style text action, right-aligned, with a full 48 dp touch target. */
+/** A text link with a full 48 dp touch target. */
 @Composable
-internal fun AuthTextAction(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+internal fun AuthTextAction(text: String, modifier: Modifier = Modifier, underlined: Boolean = false, onClick: () -> Unit) {
     Box(
         modifier.heightIn(min = Spacing.touchTarget).clip(RoundedCornerShape(6.dp))
             .clickable(role = Role.Button, onClick = onClick).padding(horizontal = Spacing.xs),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, style = AuthType.Link, color = MaterialTheme.colorScheme.onSurface)
+        Text(text, style = if (underlined) AuthType.Link.copy(textDecoration = TextDecoration.Underline) else AuthType.Link,
+            color = MaterialTheme.colorScheme.onSurface)
     }
 }
 
@@ -297,11 +320,11 @@ private fun SocialButton(label: String, icon: Int, enabled: Boolean, modifier: M
     val cs = MaterialTheme.colorScheme
     Surface(
         onClick = onClick, enabled = enabled, shape = AuthDimens.Shape, color = Color.Transparent, contentColor = cs.onBackground,
-        border = BorderStroke(1.dp, cs.outlineVariant),
+        border = BorderStroke(1.dp, cs.outline),
         modifier = modifier.heightIn(min = AuthDimens.ButtonHeight).semantics(mergeDescendants = true) { contentDescription = "Continue with $label" },
     ) {
         Row(
-            Modifier.padding(horizontal = Spacing.md, vertical = Spacing.sm),
+            Modifier.padding(horizontal = 12.dp, vertical = Spacing.sm),
             horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
         ) {
             Image(painterResource(icon), contentDescription = null, modifier = Modifier.size(AuthDimens.SocialIcon))
@@ -363,7 +386,17 @@ private fun RequirementRow(label: String, met: Boolean) {
     }
 }
 
-/** "New to ForenSim? Sign up" — a quiet prompt with an underlined action. */
+/** Sign in's two ways out, in the bottom corners: "Sign up" left, "Forgot password?" right. */
+@Composable
+internal fun AuthBottomLinks(left: String, onLeft: () -> Unit, right: String, onRight: () -> Unit) {
+    // Wraps onto two lines when large text makes them too wide for one.
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        AuthTextAction(left, Modifier.offset(x = -Spacing.xs), underlined = true, onClick = onLeft)
+        AuthTextAction(right, Modifier.offset(x = Spacing.xs), underlined = true, onClick = onRight)
+    }
+}
+
+/** "Already have an account? Sign in": a quiet prompt with an underlined action. */
 @Composable
 internal fun AuthSwitchPrompt(prompt: String, action: String, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme

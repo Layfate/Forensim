@@ -106,8 +106,8 @@ class CaseCodeTest {
     }
 
     @Test fun serverErrorsBecomeClearMessages() {
-        fun msg(status: Int, text: String, sqlState: String? = null) = CaseCode.openError(ApiException(status, text, sqlState), code)
-        assertTrue(msg(404, "No case found with that code. Check it and try again.", "P0002").startsWith("No case uses the code K7M2QX"))
+        fun msg(status: Int, text: String, sqlState: String? = null) = CaseCode.openError(ApiException(status, text, sqlState), code).message
+        assertTrue(msg(404, "No case found with that code. Check it and try again.", "P0002").startsWith("There's no case with the code K7M2QX"))
         assertTrue(msg(400, "This case has been closed by your professor.").contains("closed"))
         assertTrue(msg(403, "This case belongs to a class you have not joined. Join the class first.").contains("Join that class"))
         assertTrue(msg(400, "You have already submitted this graded case.").contains("already submitted"))

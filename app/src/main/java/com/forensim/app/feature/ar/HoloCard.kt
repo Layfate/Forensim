@@ -265,7 +265,7 @@ void main() { vUv = aUv; gl_Position = uMvp * vec4(aPos, 0.0, 1.0); }
 """
 
         private const val FS = """#version 300 es
-precision mediump float;
+precision highp float;
 in vec2 vUv;
 uniform sampler2D uTex;
 uniform float uOpacity;
@@ -275,7 +275,9 @@ void main() {
     if (vUv.y > uReveal + 0.001) discard;
     vec4 c = texture(uTex, vUv);
     // Faint scan lines across the card, and a bright line at the edge being revealed.
-    float scan = 0.93 + 0.07 * sin(vUv.y * 900.0);
+    // The scan lines fade out where they would be finer than the pixels: that shows as wavy bands.
+    float fine = clamp(1.0 - fwidth(vUv.y) * 300.0, 0.0, 1.0);
+    float scan = 1.0 - fine * 0.05 * (1.0 - sin(vUv.y * 900.0));
     float edge = uReveal < 1.0 ? smoothstep(0.06, 0.0, uReveal - vUv.y) : 0.0;
     vec3 cyan = vec3(0.24, 0.89, 0.95);
     vec3 rgb = c.rgb * scan + cyan * edge * 0.8;
@@ -283,7 +285,7 @@ void main() {
 }
 """
 
-        private fun buildProgram(vs: String, fs: String): Int {
+        internal fun buildProgram(vs: String, fs: String): Int {
             fun compile(type: Int, src: String): Int {
                 val s = GLES30.glCreateShader(type)
                 GLES30.glShaderSource(s, src)

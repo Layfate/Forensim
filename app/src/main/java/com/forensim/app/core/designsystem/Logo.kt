@@ -1,8 +1,6 @@
 package com.forensim.app.core.designsystem
 
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.border
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
@@ -27,34 +25,29 @@ import androidx.compose.ui.unit.sp
 import com.forensim.app.R
 
 /**
- * The ForenSim mark, shaped like a profile avatar. Dark theme: white detective in a dark circle.
- * Light theme: black detective in a white circle. A faint hairline ring keeps the circle from
- * melting into the page in either theme.
+ * The ForenSim mark: just the detective, with no disc or ring behind it. White on the dark theme,
+ * black on the light one. The images are made by art/scripts/make_marks.py.
  */
 @Composable
 fun ForensimMark(size: Dp, modifier: Modifier = Modifier) {
-    val cs = MaterialTheme.colorScheme
-    val darkTheme = cs.background.luminance() < 0.5f
-    val ring = if (darkTheme) Modifier.border(1.dp, cs.outline.copy(alpha = 0.6f), CircleShape)
-        else Modifier.border(1.dp, cs.outlineVariant, CircleShape)
+    val darkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
     Image(
-        painter = painterResource(if (darkTheme) R.drawable.forensim_badge_dark else R.drawable.forensim_badge_light),
+        painter = painterResource(if (darkTheme) R.drawable.forensim_mark_dark else R.drawable.forensim_mark_light),
         contentDescription = null,
-        modifier = modifier.size(size).then(ring),
+        modifier = modifier.size(size),
     )
 }
 
 /**
- * The launcher icon as a rounded tile (maroon gradient + detective), so the sign-in screens show
+ * The launcher icon as a round badge (maroon gradient + detective), so the sign-in screens show
  * the same mark the user just tapped on the home screen. Built from the adaptive icon's layers:
  * the foreground is drawn on a 108-unit canvas with a 72-unit safe zone, so it is scaled 1.5x and
- * cropped by the tile, the same way the launcher does.
+ * cropped by the circle, the same way the launcher does.
  */
 @Composable
 fun ForensimAppIcon(size: Dp, modifier: Modifier = Modifier) {
-    val shape = androidx.compose.foundation.shape.RoundedCornerShape(size * 0.24f)
     androidx.compose.foundation.layout.Box(
-        modifier.size(size).clip(shape).clearAndSetSemantics { contentDescription = "ForenSim" },
+        modifier.size(size).clip(androidx.compose.foundation.shape.CircleShape).clearAndSetSemantics { contentDescription = "ForenSim" },
         contentAlignment = Alignment.Center,
     ) {
         Image(painterResource(R.drawable.ic_launcher_background), contentDescription = null,

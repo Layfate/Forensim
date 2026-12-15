@@ -113,14 +113,17 @@ class CaseCatalogTest {
     fun poolsAndRedHerringsMatchTheServer() {
         // The server validates manifests against private.case_evidence_types / red_herring_types.
         val sql = listOf(java.io.File("../supabase/migrations"), java.io.File("supabase/migrations")).first { it.isDirectory }
-            .resolve("20261130000001_new_rooms_and_evidence.sql").readText()
+        val herringSql = sql.resolve("20261130000001_new_rooms_and_evidence.sql").readText()
+        val poolSql = sql.resolve("20261215000001_murder_rape_kidnapping_poisoning.sql").readText()
         fun quoted(block: String) = Regex("'([a-z_]+)'").findAll(block).map { it.groupValues[1] }.toList()
-        val herringBlock = sql.substringAfter("red_herring_types()").substringBefore("$$;")
+        val herringBlock = herringSql.substringAfter("red_herring_types()").substringBefore("$$;")
         assertEquals(EvidenceType.redHerrings.map { it.key }.toSet(), quoted(herringBlock).toSet())
         for (t in CaseType.entries) {
-            val line = Regex("when '${t.key}'\\s+then array\\[([^\\]]*)\\]").find(sql)?.groupValues?.get(1) ?: error("no pool for ${t.key}")
+            val line = Regex("when '${t.key}'\\s+then array\\[([^\\]]*)\\]").find(poolSql)?.groupValues?.get(1) ?: error("no pool for ${t.key}")
             assertEquals(t.key, t.pool.map { it.type }.toSet(), quoted(line).toSet())
         }
+        val allowed = quoted(poolSql.substringAfter("check (case_type in").substringBefore("));")).toSet()
+        assertEquals(CaseType.entries.map { it.key }.toSet(), allowed)
     }
 
     @Test

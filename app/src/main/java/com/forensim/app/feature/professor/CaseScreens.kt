@@ -198,7 +198,7 @@ fun CaseBuilderScreen(vm: ProfessorViewModel, onBack: () -> Unit, onCreated: (St
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                         }
                     } else {
-                        Text("Add a body for cases like homicide or assault.",
+                        Text("Add a body for cases like homicide, murder or poisoning.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
 

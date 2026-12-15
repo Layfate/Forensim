@@ -5,7 +5,6 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.runtime.remember
@@ -224,15 +223,19 @@ private fun ProminentNavItem(destination: WorkspaceDestination, label: String, i
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
+            // Two separate smooth discs: a rim in the bar's own colour, so the circle grows out of
+            // the bar, and the button on it. (A border over a clipped fill leaves a jagged edge.)
+            // The shadow belongs to the inner disc, so no grey outline is left around the rim.
             Modifier.size(64.dp)
-                .shadow(if (destination.selected) 10.dp else 6.dp, CircleShape)
+                .background(cs.surfaceContainerLow, CircleShape)
+                .padding(4.dp)
+                .shadow(if (destination.selected) 6.dp else 3.dp, CircleShape, clip = false)
+                .background(cs.primary, CircleShape)
                 .clip(CircleShape)
-                .background(cs.primary)
-                .indication(interactions, ripple(color = cs.onPrimary))
-                .border(4.dp, cs.surfaceContainerLow, CircleShape),
+                .indication(interactions, ripple(color = cs.onPrimary)),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(destination.icon, contentDescription = null, tint = cs.onPrimary, modifier = Modifier.size(30.dp))
+            Icon(destination.icon, contentDescription = null, tint = cs.onPrimary, modifier = Modifier.size(34.dp))
         }
         Spacer(Modifier.height(2.dp))
         NavLabel(destination, label)

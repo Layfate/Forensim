@@ -322,7 +322,7 @@ private fun ProfessorCasesPager(
                 home.casesError?.let { Banner("Couldn't load your cases: $it", Tone.ERROR); Spacer(Modifier.height(Spacing.sm)) }
                 val cases = home.cases.orEmpty()
                 if (cases.isEmpty() && home.casesError == null) {
-                    Text("Generate a theft, burglary, assault, homicide, shooting or drug case. Students open it with a code or QR.",
+                    Text("Generate a case from ${com.forensim.app.engine.scene.CaseType.entries.size} types, such as burglary, murder, kidnapping or a drug case. Students open it with a code or QR.",
                         style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 }
                 cases.forEach { k ->

@@ -39,6 +39,37 @@ enum class CaseType(val key: String, val label: String, val pool: List<PoolEntry
             PoolEntry("cigarette_butt"), PoolEntry("duct_tape"), PoolEntry("zip_ties")),
         "A person was found dead in this room. The scene has been secured for investigators. Process it and work out what happened.",
     ),
+    MURDER(
+        "murder", "Murder",
+        // A killing that was planned: the weapon plus the note arranging it. Homicide never holds a note.
+        listOf(PoolEntry("knife", true), PoolEntry("questioned_document", true), PoolEntry("bloodstain"),
+            PoolEntry("bloody_cloth"), PoolEntry("rope"), PoolEntry("glove"), PoolEntry("ski_mask"), PoolEntry("latent_print"),
+            PoolEntry("hair_fiber"), PoolEntry("shoe_print"), PoolEntry("cigarette_butt")),
+        "A person was found dead in this room. The scene has been secured for investigators. Process it and work out what happened.",
+    ),
+    RAPE(
+        "rape", "Rape",
+        // Torn clothing plus transferred hair and fibres, with no weapon (assault) and no forced entry (burglary).
+        listOf(PoolEntry("torn_fabric", true), PoolEntry("hair_fiber", true), PoolEntry("latent_print"),
+            PoolEntry("shoe_print"), PoolEntry("bloodstain"), PoolEntry("bloody_cloth"), PoolEntry("cell_phone"), PoolEntry("shoe"),
+            PoolEntry("handbag"), PoolEntry("cigarette_butt")),
+        "A person reported being harmed in this room and is now safe and receiving medical care. The scene is secured. Process it and work out what happened.",
+    ),
+    KIDNAPPING(
+        "kidnapping", "Kidnapping",
+        // Restraints and nobody left behind: a person was held or taken.
+        listOf(PoolEntry("zip_ties", true), PoolEntry("duct_tape", true), PoolEntry("rope"), PoolEntry("questioned_document"),
+            PoolEntry("ski_mask"), PoolEntry("cell_phone"), PoolEntry("glove"), PoolEntry("latent_print"), PoolEntry("hair_fiber"),
+            PoolEntry("shoe_print"), PoolEntry("torn_fabric"), PoolEntry("handbag")),
+        "A person last seen in this room cannot be reached. Officers have secured the room. Process the scene and work out what happened.",
+    ),
+    POISONING(
+        "poisoning", "Poisoning",
+        // A drink and the tablets that may have gone into it, with no wound or weapon.
+        listOf(PoolEntry("drinking_glass", true), PoolEntry("pill_bottle", true), PoolEntry("syringe"), PoolEntry("latent_print"),
+            PoolEntry("hair_fiber"), PoolEntry("cell_phone"), PoolEntry("glove"), PoolEntry("shoe_print"), PoolEntry("cigarette_butt")),
+        "A person collapsed in this room and was taken to hospital. The scene is secured. Process it and work out what happened.",
+    ),
     SHOOTING(
         "shooting", "Shooting",
         listOf(PoolEntry("cartridge_case", true), PoolEntry("bullet", true), PoolEntry("firearm"),

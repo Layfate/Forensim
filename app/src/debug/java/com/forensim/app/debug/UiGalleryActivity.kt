@@ -30,7 +30,6 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Quiz
 import androidx.compose.material.icons.outlined.School
-import androidx.compose.material.icons.outlined.ViewInAr
 import com.forensim.app.core.designsystem.ForensimCard
 import com.forensim.app.core.designsystem.HomeHeader
 import com.forensim.app.core.designsystem.ListDivider
@@ -56,7 +55,7 @@ import com.forensim.app.core.designsystem.Tone
 
 /**
  * adb shell am start -n com.forensim.app/.debug.UiGalleryActivity --es screen success --es theme light
- * screen: success | review | components | loading | empty | home | tab | appearance | notifications ; theme: dark | light
+ * screen: success | review | components | loading | empty | home | tab | appearance | notifications (settings) | inbox ; theme: dark | light
  */
 class UiGalleryActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -111,6 +110,19 @@ class UiGalleryActivity : ComponentActivity() {
                             "loading" -> LoadingState(Modifier.height(600.dp))
                             "empty" -> EmptyState(Icons.Outlined.Inbox, "No cases yet", "Your professor hasn't unlocked a case for this class.",
                                 Modifier.height(600.dp), "Refresh", {})
+                            // Quick actions and notification rows, unread and read.
+                            "inbox" -> Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                                com.forensim.app.feature.student.QuickActions({}, {}, {})
+                                fun sample(id: Long, kind: String, title: String, body: String, read: Boolean) =
+                                    com.forensim.app.core.model.AppNotification(id = id, kind = kind, title = title, body = body,
+                                        createdAt = "2026-12-14T08:00:00Z", readAt = if (read) "2026-12-14T09:00:00Z" else null)
+                                listOf(
+                                    sample(1L, "join_result", "You're in Forensic Ballistics", "Your professor approved your request. The class is now on your Home screen.", false),
+                                    sample(2L, "quiz", "New graded quiz", "Your professor posted a quiz in Forensic Photography.", false),
+                                    sample(3L, "quiz", "Photography graded quiz", "Your professor posted a graded quiz in Forensic Photography.", true),
+                                    sample(4L, "join_result", "Request not accepted", "Your request to join Criminalistics was declined.", true),
+                                ).forEach { n -> com.forensim.app.feature.student.NotificationRow(n) {} }
+                            }
                             else -> Column(verticalArrangement = Arrangement.spacedBy(Spacing.md)) {
                                 val quizzes = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(intent.getStringExtra("tab") == "quizzes") }
                                 val section = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(
@@ -143,7 +155,7 @@ private fun WorkspacePreview(home: Boolean) {
     val destinations = listOf(
         com.forensim.app.core.designsystem.WorkspaceDestination("Home", Icons.Outlined.Home, selected = home, onClick = {}),
         com.forensim.app.core.designsystem.WorkspaceDestination("Classes", Icons.Outlined.School, selected = !home, onClick = {}),
-        com.forensim.app.core.designsystem.WorkspaceDestination("Lab", Icons.Outlined.ViewInAr, selected = false, prominent = true, onClick = {}),
+        com.forensim.app.core.designsystem.WorkspaceDestination("Simulate", com.forensim.app.core.designsystem.Rotate3dIcon, selected = false, prominent = true, onClick = {}),
         com.forensim.app.core.designsystem.WorkspaceDestination("Tutor", Icons.Outlined.AutoAwesome, selected = false, onClick = {}),
         com.forensim.app.core.designsystem.WorkspaceDestination("Profile", Icons.Outlined.AccountCircle, selected = false, onClick = {}),
     )

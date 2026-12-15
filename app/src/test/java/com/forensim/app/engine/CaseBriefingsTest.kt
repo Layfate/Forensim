@@ -15,7 +15,8 @@ import kotlin.random.Random
 class CaseBriefingsTest {
     private val body = Victim(VictimSex.FEMALE, VictimPose.FACE_UP)
     private val crimeWords = listOf("theft", "burglar", "assault", "homicide", "murder", "shooting", "shot", "gun",
-        "drug", "robbery", "robbed", "vandal", "stolen", "break-in", "broke in")
+        "drug", "robbery", "robbed", "vandal", "stolen", "break-in", "broke in",
+        "rape", "raping", "sexual", "kidnap", "abduct", "poison", "overdose")
 
     @Test fun briefingsMatchTheCaseAndNeverNameTheCrime() {
         val random = Random(7)

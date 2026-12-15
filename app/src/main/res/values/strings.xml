@@ -247,14 +247,10 @@
     <string name="continue_google">Continue with Google</string>
     <string name="continue_facebook">Continue with Facebook</string>
     <string name="already_have_account">Already have an account?</string>
-    <string name="new_to_forensim">New to ForenSim?</string>
     <string name="create_an_account">Create an account</string>
     <string name="new_accounts_note">Use your Gmail or school e-mail. Professors are added by an administrator.</string>
     <string name="training_disclaimer">ForenSim is a training simulation, not a validated investigative instrument.</string>
-    <string name="email_placeholder">name@gmail.com</string>
-    <string name="password_placeholder">Enter your password</string>
     <string name="new_password_placeholder">Create a password</string>
-    <string name="full_name_placeholder">Enter your full name</string>
     <string name="password_requirements">Password requirements</string>
     <string name="password_strength_value">Strength: %1$s</string>
     <string name="reset_your_password">Reset your password</string>

@@ -12,7 +12,8 @@ import kotlin.random.Random
  *  - it agrees with the victim choice: with a body in the scene nobody is "taken to hospital"
  *    and nobody says "no one was hurt"; without one, a death means the body has been removed;
  *  - it never names the crime. Types students must tell apart share the same wording
- *    (theft and burglary both read as "items missing"; assault and shooting as "a person hurt").
+ *    (theft and burglary both read as "items missing"; assault and shooting as "a person hurt";
+ *    homicide and murder as "found dead").
  */
 object CaseBriefings {
 
@@ -60,7 +61,31 @@ object CaseBriefings {
         "{Who} called an ambulance after finding someone hurt in {room}. The person is now in hospital.",
     )
 
-    /** Homicide without a body: the body has already been removed. */
+    /** Rape without a body: the person is safe and cared for. Plain and respectful, no details. */
+    private val harmed = listOf(
+        "A person told police that someone harmed them in {room}. They are safe and receiving medical care.",
+        "{Who} called for help after finding a person in distress in {room}. They are now in hospital with a support officer.",
+        "A person reported that something was done to them in {room}. Specialist staff are caring for them.",
+        "{Who} brought a distressed person out of {room} and called the police. The person is safe and being looked after.",
+    )
+
+    /** Kidnapping: someone who should be there is not. */
+    private val personGone = listOf(
+        "{Who} reported that a person last seen in {room} cannot be reached.",
+        "A person did not come home, and {who} says {room} was the last place they were seen.",
+        "{Who} called the police after a person who should have been in {room} was nowhere to be found.",
+        "Relatives have not heard from a person since last night. {Who} last saw them in {room}.",
+    )
+
+    /** Poisoning without a body: a sudden collapse, no violence reported. */
+    private val collapsed = listOf(
+        "A person suddenly fell ill in {room} and was taken to hospital. Doctors have asked the police to look into it.",
+        "{Who} found a person unconscious in {room} and called an ambulance. They are now in hospital.",
+        "A person collapsed in {room} without warning. {Who} called for help, and paramedics took them to hospital.",
+        "{Who} called an ambulance when a person in {room} could not be woken. Hospital staff then alerted the police.",
+    )
+
+    /** Homicide or murder without a body: the body has already been removed. */
     private val deadRemoved = listOf(
         "A person was found dead in {room}. The body has since been removed for examination.",
         "{Who} found a person dead in {room}. The coroner has taken the body; everything else is as it was found.",
@@ -68,7 +93,7 @@ object CaseBriefings {
         "{Who} raised the alarm after finding someone dead in {room}. The body was taken away before you arrived.",
     )
 
-    /** Any violent type with the body still in the scene (assault, shooting, homicide). */
+    /** Any violent type with the body still in the scene (assault, shooting, homicide, murder, rape, poisoning). */
     private val bodyAtScene = listOf(
         "{Who} found a person lying motionless in {room} and called emergency services. The person has not been moved.",
         "After reports of a disturbance, officers found a person unresponsive on the floor of {room}. Nobody has moved them.",
@@ -122,6 +147,9 @@ object CaseBriefings {
         "Work the scene and let the evidence show you what happened.",
     )
 
+    /** Types where a body in the scene is the incident itself, not an extra find. */
+    private val harmsAPerson = setOf(CaseType.ASSAULT, CaseType.SHOOTING, CaseType.HOMICIDE, CaseType.MURDER, CaseType.RAPE, CaseType.POISONING)
+
     /**
      * A random briefing for [type] in [location], matching [victim] (null = no body in the scene).
      * Never returns [avoid] (the briefing on screen) when another option exists.
@@ -136,11 +164,14 @@ object CaseBriefings {
         val place = places[location.id] ?: fallback
         val who = place.reporters.random(random)
         val body = victim != null
-        val violent = type == CaseType.ASSAULT || type == CaseType.SHOOTING || type == CaseType.HOMICIDE
+        val violent = type in harmsAPerson
         val event = when {
             violent && body -> bodyAtScene
-            type == CaseType.HOMICIDE -> deadRemoved
+            type == CaseType.HOMICIDE || type == CaseType.MURDER -> deadRemoved
+            type == CaseType.RAPE -> harmed
+            type == CaseType.POISONING -> collapsed
             violent -> hurt
+            type == CaseType.KIDNAPPING -> personGone
             type == CaseType.ROBBERY -> takenInAHurry
             type == CaseType.DRUG_POSSESSION -> search
             type == CaseType.VANDALISM -> damaged

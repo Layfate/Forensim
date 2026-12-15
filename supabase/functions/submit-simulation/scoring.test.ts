@@ -359,3 +359,21 @@ test("new actions validate: handoff and leave_in_place need an item, scene photo
     { seq: 3, action: "handoff", evidence_id: "ev_1", payload: { recipient: "Custodian", seal: "intact" } }], burglary);
   assert.equal(ok.length, 3);
 });
+
+test("murder, rape, kidnapping and poisoning: the two key items prove the type", () => {
+  const keys: Record<string, [string, string]> = {
+    murder: ["knife", "questioned_document"], rape: ["torn_fabric", "hair_fiber"],
+    kidnapping: ["zip_ties", "duct_tape"], poisoning: ["drinking_glass", "pill_bottle"],
+  };
+  for (const [type, [a, b]] of Object.entries(keys)) {
+    const m = [{ id: "ev_1", type: a }, { id: "ev_2", type: b }];
+    const r = scoreConclusion([conclude(type, ["ev_1", "ev_2"])], m, type);
+    assert.equal(r.type_correct, true, type);
+    assert.equal(r.earned, r.possible, type);
+    assert.ok(r.item_roles.every((i) => i.role === "key"), type);
+  }
+  const homicide = scoreConclusion([conclude("homicide", ["ev_1"])],
+    [{ id: "ev_1", type: "knife" }, { id: "ev_2", type: "questioned_document" }], "murder");
+  assert.equal(homicide.type_correct, false);
+  assert.ok(homicide.notes.some((n) => n.includes("points to murder, not homicide")));
+});

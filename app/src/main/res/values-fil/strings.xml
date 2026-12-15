@@ -247,14 +247,10 @@
     <string name="continue_google">Magpatuloy gamit ang Google</string>
     <string name="continue_facebook">Magpatuloy gamit ang Facebook</string>
     <string name="already_have_account">May account ka na?</string>
-    <string name="new_to_forensim">Bago sa ForenSim?</string>
     <string name="create_an_account">Gumawa ng account</string>
     <string name="new_accounts_note">Gamitin ang iyong Gmail o school e-mail. Ang administrator ang nagdaragdag ng mga propesor.</string>
     <string name="training_disclaimer">Ang ForenSim ay isang training simulation, hindi isang validated na kasangkapan sa imbestigasyon.</string>
-    <string name="email_placeholder">name@gmail.com</string>
-    <string name="password_placeholder">Ilagay ang iyong password</string>
     <string name="new_password_placeholder">Gumawa ng password</string>
-    <string name="full_name_placeholder">Ilagay ang buong pangalan mo</string>
     <string name="password_requirements">Mga kailangan sa password</string>
     <string name="password_strength_value">Lakas: %1$s</string>
     <string name="reset_your_password">I-reset ang iyong password</string>
